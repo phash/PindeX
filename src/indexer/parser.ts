@@ -671,10 +671,15 @@ export function enrichSymbols(
 
     const name = node.childForFieldName('name');
     if (!name || !name.text) continue;
+    // Ruby `class Foo::Bar` → name text `Foo::Bar`; the regex parser captures one segment.
+    const nameText = name.text.includes('::') ? name.text.slice(name.text.lastIndexOf('::') + 2) : name.text;
+    if (!nameText) continue;
     const startLine = name.startPosition.row + 1;
     const endLine = node.endPosition.row + 1;
-    const k = `${startLine}\0${name.text}`;
-    const matched = byKey.get(k);
+    const k = `${startLine}\0${nameText}`;
+    // The Ruby regex captures the FIRST segment of `Foo::Bar`; accept that key as the same definition.
+    const firstSeg = name.text.includes('::') ? name.text.slice(0, name.text.indexOf('::')) : null;
+    const matched = byKey.get(k) ?? (firstSeg ? byKey.get(`${startLine}\0${firstSeg}`) : undefined);
     if (matched) {
       for (const sym of matched) if (endLine > sym.endLine) sym.endLine = endLine;
       continue;
@@ -686,7 +691,7 @@ export function enrichSymbols(
       methodTypes.has(node.type) && scope !== null && containers.has(scope.type) ? 'method' : baseKind;
     added.add(k);
     symbols.push({
-      name: name.text,
+      name: nameText,
       kind,
       signature: (lines[startLine - 1] ?? '').trim().replace(/\s+/g, ' ').substring(0, 80),
       startLine,

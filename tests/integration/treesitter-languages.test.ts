@@ -130,6 +130,14 @@ describe('tree-sitter enrichment for regex-parsed languages', () => {
     expect(refs(p)).toEqual(expect.arrayContaining(['call:.foo@m', 'call:self.bar@m', 'new:.C@m']));
   });
 
+  it('ruby: class Foo::Bar extends the regex symbol instead of adding a duplicate', () => {
+    const p = parseFile('b.rb', ['class Foo::Bar', '  def go', '    run', '  end', 'end'].join('\n'));
+    const classes = p.symbols.filter((s) => s.kind === 'class');
+    expect(classes.map((s) => s.name)).toEqual(['Foo']);
+    expect(classes[0].endLine).toBe(5);
+    expect(p.symbols.some((s) => s.name.includes('::'))).toBe(false);
+  });
+
   it('php: ranges, calls and new', () => {
     const p = parseFile('a.php', [
       '<?php',                     // 1

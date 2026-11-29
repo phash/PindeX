@@ -50,6 +50,21 @@ describe('parseDiff', () => {
     );
   });
 
+  it('does not mistake hunk lines starting with -- / ++ for file headers', () => {
+    const diff = [
+      'diff --git a/src/a.sql b/src/a.sql',
+      '--- a/src/a.sql',
+      '+++ b/src/a.sql',
+      '@@ -3 +3 @@',
+      '--- old comment',
+      '+++ new comment',
+      '@@ -9,0 +10,2 @@',
+      '+x',
+      '+y',
+    ].join('\n');
+    expect(parseDiff(diff)).toEqual(new Map([['src/a.sql', [{ start: 3, end: 3 }, { start: 10, end: 11 }]]]));
+  });
+
   it('treats a deleted file as fully changed', () => {
     const diff = ['--- a/src/gone.ts', '+++ /dev/null', '@@ -1,4 +0,0 @@'].join('\n');
     expect(parseDiff(diff).get('src/gone.ts')).toEqual([{ start: 1, end: Number.POSITIVE_INFINITY }]);
@@ -184,6 +199,14 @@ describe('getAffected', () => {
     expect(res.affected).toHaveLength(1);
     expect(res.affected[0].symbol).toBe('mid');
     expect(res.truncated).toBe(true);
+  });
+
+  it('caps changed at limit too and keeps importers of all changed files', () => {
+    const res = getAffected(repoSet, { files: ['src/core.ts'], limit: 1, max_depth: 1 }, fakeGit(''));
+    if ('error' in res) throw new Error('unexpected error');
+    expect(res.changed).toHaveLength(1);
+    expect(res.truncated).toBe(true);
+    expect(res.affected_files).toEqual(['src/svc.ts']);
   });
 
   it('rejects an invalid base', () => {

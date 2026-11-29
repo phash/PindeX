@@ -151,9 +151,9 @@ function resolveLocally(
   symbols: SymbolIndex,
   imports: ImportIndex,
 ): SymbolNode | null {
-  // (1) defined in the caller's own file (`this.x()` only matches methods)
+  // (1) defined in the caller's own file (`this.x()` / `self.x()` / `$this->x()` only match methods)
   const local = symbols.byFileAndName.get(key(ref.file_id, ref.callee_name)) ?? [];
-  const sameFile = ref.receiver === 'this' ? local.filter((s) => s.kind === 'method') : local;
+  const sameFile = SELF_RECEIVERS.has(ref.receiver ?? '') ? local.filter((s) => s.kind === 'method') : local;
   if (sameFile.length > 0) return sameFile[0];
 
   // (2) imported by name from a file that defines it

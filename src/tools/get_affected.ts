@@ -38,7 +38,17 @@ export function parseDiff(diff: string): Map<string, LineRange[]> {
   const out = new Map<string, LineRange[]>();
   let oldPath: string | null = null;
   let current: string | null = null;
+  // `---`/`+++` are file headers only between `diff --git` and the first `@@`; inside a hunk a
+  // removed `-- x` / added `++x` line looks the same.
+  let inHeader = true;
   for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      inHeader = true;
+      oldPath = null;
+      current = null;
+      continue;
+    }
+    if (!inHeader && !line.startsWith('@@')) continue;
     if (line.startsWith('--- ')) {
       const p = line.slice(4).trim();
       oldPath = p.startsWith('a/') ? p.slice(2) : null;
@@ -55,6 +65,7 @@ export function parseDiff(diff: string): Map<string, LineRange[]> {
       }
       continue;
     }
+    if (line.startsWith('@@')) inHeader = false;
     if (current && line.startsWith('@@')) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
       if (!m) continue;
@@ -193,7 +204,7 @@ export function getAffected(
   const empty = { changed: [], affected: [], affected_files: [], truncated: false };
   if (changedRows.length === 0) return empty;
 
-  const changed: ChangedSymbol[] = changedRows.map((s) => ({
+  const changedAll: ChangedSymbol[] = changedRows.map((s) => ({
     symbol: s.name,
     kind: s.kind,
     file: s.path,
@@ -248,10 +259,12 @@ export function getAffected(
   const all = [...found.values()].sort(
     (a, b) => a.depth - b.depth || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.line - b.line,
   );
-  const truncated = all.length > limit;
-  const affected = truncated ? all.slice(0, limit) : all;
+  // `changed` is capped too: an untracked tree or a big `files` list must not blow up the response.
+  const changed = changedAll.slice(0, limit);
+  const truncated = all.length > limit || changedAll.length > limit;
+  const affected = all.slice(0, limit);
 
-  const changedFiles = [...new Set(changed.map((c) => c.file))];
+  const changedFiles = [...new Set(changedAll.map((c) => c.file))];
   const changedFileSet = new Set(changedFiles);
   const files = new Set<string>(all.map((a) => a.file));
   for (const p of importersOf(repo.db, changedFiles)) files.add(p);
