@@ -13,6 +13,7 @@ import { getContext } from './tools/get_context.js';
 import { getFileSummary } from './tools/get_file_summary.js';
 import { findUsages } from './tools/find_usages.js';
 import { getCallPath } from './tools/get_call_path.js';
+import { getAffected } from './tools/get_affected.js';
 import { getDependencies } from './tools/get_dependencies.js';
 import { getProjectOverview } from './tools/get_project_overview.js';
 import { reindex } from './tools/reindex.js';
@@ -37,6 +38,7 @@ import type {
   GetFileSummaryOutput,
   FindUsagesInput,
   GetCallPathInput,
+  GetAffectedInput,
   GetDependenciesInput,
   GetProjectOverviewInput,
   ReindexInput,
@@ -132,6 +134,20 @@ const TOOL_DEFINITIONS = [
         max_depth: { type: 'number', description: 'Max call hops (default 6, max 12)' },
       },
       required: ['from', 'to'],
+    },
+  },
+  {
+    name: 'get_affected',
+    description: 'Impact analysis: symbols changed in `files` (or in the git diff vs `base`, default HEAD, + untracked) and their transitive callers up to max_depth (default 3), with depth/via/confidence, plus affected files (callers + importers). Primary repo only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: 'Changed files (project-relative); omit to use git diff' },
+        base: { type: 'string', description: 'Git ref to diff against (default HEAD)' },
+        max_depth: { type: 'number', description: 'Max caller hops (default 3, max 8)' },
+        limit: { type: 'number', description: 'Max affected symbols (default 100, max 500)' },
+      },
+      required: [],
     },
   },
   {
@@ -256,7 +272,7 @@ const TOOL_DEFINITIONS = [
 /** Core tools exposed when EXPOSE_CORE_TOOLS_ONLY=true (omits analytics/memory/doc tools). */
 const CORE_TOOL_NAMES = new Set([
   'search_symbols', 'get_symbol', 'get_context', 'get_file_summary',
-  'find_usages', 'get_call_path', 'get_dependencies', 'get_project_overview', 'get_api_endpoints',
+  'find_usages', 'get_call_path', 'get_affected', 'get_dependencies', 'get_project_overview', 'get_api_endpoints',
 ]);
 
 /** A secondary project whose index is searched alongside the primary DB (federation). */
@@ -412,6 +428,11 @@ export function createMcpServer(
         }
         case 'get_call_path': {
           result = getCallPath(repoSet, args as GetCallPathInput);
+          heuristicMultiplier = 15;
+          break;
+        }
+        case 'get_affected': {
+          result = getAffected(repoSet, args as GetAffectedInput);
           heuristicMultiplier = 15;
           break;
         }
