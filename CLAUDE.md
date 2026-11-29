@@ -108,8 +108,9 @@ npm run build            # compile src/ → dist/
 
 - **DB**: SQLite via `better-sqlite3` — FTS5 virtual table with triggers for symbol search
 - **Parser**: `tree-sitter` + `tree-sitter-typescript` — AST-based symbol/import extraction
+- **Weitere Grammatiken** (optionalDependencies, tree-sitter 0.21-kompatibel): python 0.21.0, go 0.21.2, java 0.21.0, rust 0.21.0, c-sharp 0.21.3, ruby 0.21.0, php 0.22.8 (`.php`-Export). `src/indexer/ts-languages.ts`: Regex liefert weiterhin Symbole+Imports, tree-sitter ergänzt `endLine`, fehlende (verschachtelte) Methoden und Call-Referenzen. Grammatik fehlt / Parse-Fehler → reines Regex-Ergebnis. Kotlin bleibt Regex ohne Call-Graph (keine kompatible Grammatik). Achtung: `vi.mock('tree-sitter')` greift nicht für den `createRequire`-Pfad in `parser.ts` → Unit-Tests parsen diese 7 Sprachen mit echtem tree-sitter. Konstruktoren (Java/C#) werden bewusst nicht als Symbole ergänzt (gleicher Name wie Klasse → `new X` wäre mehrdeutig)
 - **Indexer**: MD5-hash-based incremental reindexing, glob file discovery
-- **MCP Tools**: 16 tools registered via `@modelcontextprotocol/sdk` (Zod-validierte Inputs)
+- **MCP Tools**: 17 tools registered via `@modelcontextprotocol/sdk` (Zod-validierte Inputs)
 - **Monitoring**: per-project Express + WebSocket server, per-project deterministic port
 - **GUI**: `pindex-gui` binary — aggregated Express dashboard reading all project DBs directly
 - **CLI**: `pindex` (init/add/remove/status), per-project daemon management
@@ -125,6 +126,7 @@ npm run build            # compile src/ → dist/
 | `get_file_summary` | File overview: symbols, imports, exports + memory context |
 | `find_usages` | Call sites of a symbol with `caller` + confidence (`EXTRACTED`/`INFERRED`); `file` disambiguates, ambiguous names return candidates, unknown → `not_found`; default 100 results (`limit` ≤ 500) |
 | `get_call_path` | Shortest call chain from symbol A to B (`from`/`to`, `from_file`/`to_file`, `max_depth` default 6, max 12); edges tagged `EXTRACTED`/`INFERRED`; primary repo only |
+| `get_affected` | Impact of a change: changed symbols (`files` or `git diff -U0 <base>` + untracked, default `HEAD`) → reverse call graph up to `max_depth` (default 3, max 8) → `{changed, affected, affected_files, truncated}`; injectable `runGit` for tests; primary repo only |
 | `get_dependencies` | Import graph for a file (imports / imported_by / both) |
 | `get_api_endpoints` | Extracted HTTP/REST endpoints (Express-style route symbols) in the codebase |
 | `get_project_overview` | Project-level stats, entry points, directory groups, hub symbols (top 10 by distinct caller files) and file communities (max 8; full mode, only with call edges) + session memory summary |
@@ -191,7 +193,7 @@ pindex
 
 The repo's `.mcp.json` is not tracked (it contains machine-specific absolute paths): run `pindex` in the repo to generate it. Re-running rewrites `PROJECT_ROOT`, `INDEX_PATH`, `MONITORING_PORT`, `FEDERATION_REPOS` and keeps only the allowlist `PRESERVED_ENV_KEYS` in `src/cli/init.ts` (`LANGUAGES`, `AUTO_REINDEX`, `GENERATE_SUMMARIES`, `SUMMARIZER_MODEL`, `MONITORING_AUTO_OPEN`, `EXPOSE_CORE_TOOLS_ONLY`, `OBSERVATION_RETENTION`, `PINDEX_PARSE_WORKERS`); every other key (e.g. `PINDEX_LSP`, `SUMMARIZER_BASE_URL`, `NODE_OPTIONS`) is dropped with a names-only warning — security: a repo may ship its own `.mcp.json`.
 
-Hooks: `PreToolUse` goes into `.claude/settings.json`, `SessionStart` (absolute node/script paths) into `.claude/settings.local.json`.
+Hooks: `PreToolUse` (matcher `Read|Bash|Grep`: Outline bei Ganzdatei-Read bzw. einzelnem `cat`/`bat`/`less`/`more`/`nl`; Definitionen-Hinweis bei Identifier-Suche per `Grep`/`grep`/`rg`/`git grep`) und `SessionStart` (beide mit absoluten node/script-Pfaden) gehen in `.claude/settings.local.json`. Die Aktualitätsprüfung vergleicht Command UND Matcher → alte `Read`-Einträge werden beim nächsten `pindex` ersetzt.
 
 ## Goose Setup
 
@@ -249,7 +251,7 @@ src/
 │   └── ui/               # dashboard (Chart.js, dark theme)
 ├── gui/
 │   ├── index.ts          # pindex-gui entry point
-│   └── server.ts         # aggregated Express app (reads all project DBs)
+│   └── server.ts         # aggregated Express app (reads all project DBs); `/api/projects/:hash/graph` + Graph-Tab (Canvas-Force-Layout, Daten aus `src/graph/file-graph.ts`)
 └── cli/
     ├── index.ts          # CLI router (default=initProject, add, remove, status…)
     ├── init.ts           # initProject(), writeMcpJson()

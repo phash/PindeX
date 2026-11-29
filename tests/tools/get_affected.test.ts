@@ -20,7 +20,7 @@ function fakeGit(diff: string, untracked = '', toplevel = ROOT): RunGit & { call
     if (args.includes('ls-files')) return untracked;
     if (args.includes('diff')) return diff;
     throw new Error('unexpected git call');
-  }) as RunGit & { calls: string[][] };
+  }) as unknown as RunGit & { calls: string[][] };
   fn.calls = calls;
   return fn;
 }

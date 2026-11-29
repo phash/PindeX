@@ -2,7 +2,7 @@
 
 **Structural codebase indexing for AI coding assistants — significantly fewer tokens for code exploration in medium-to-large projects.**
 
-PindeX is an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that parses your project with `tree-sitter` and regex-based extractors, stores symbols, imports, and dependency graphs in a local SQLite database, and exposes 13 targeted tools so AI assistants can answer questions about your code — and your documentation — without reading entire files.
+PindeX is an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that parses your project with `tree-sitter` and regex-based extractors, stores symbols, imports, and dependency graphs in a local SQLite database, and exposes 17 targeted tools so AI assistants can answer questions about your code — and your documentation — without reading entire files.
 
 **Supported languages:** TypeScript, JavaScript, Java, Kotlin, Python, PHP, Vue, Svelte, Ruby, C#, Go, Rust
 
@@ -84,7 +84,7 @@ Full report: [`benchmarks/results/2026-04-25-realism-3.md`](benchmarks/results/2
 
 - **N=1 across 12 tasks total.** Stochastic variance means the headline number is in the 15–25 % range, not a precise 18.5 %. For marketing-grade numbers, repeat at N=3.
 - **Q&A workload only.** Coding tasks ("implement feature X") are not measured; the cost profile is likely different and possibly less favourable.
-- **TypeScript-heavy codebases.** Both targets are pure TS / TS-monorepo. PindeX' regex extractors for Python / Java / Go / Rust have lower symbol-extraction quality than tree-sitter-typescript; the benefit on those stacks may be smaller.
+- **TypeScript-heavy codebases.** Both targets are pure TS / TS-monorepo. Python, Java, Go, Rust, C#, Ruby and PHP get symbols from regex extractors plus tree-sitter for symbol ranges, nested methods and the call graph (since 1.9.0); Kotlin is regex-only without call graph. The benefit on those stacks was not benchmarked.
 - **Older marketing copy claimed "80–90 % token reduction".** That number was aspirational and is not what the realism benchmark produces. The honest figure is ~18–19 %.
 
 ### Rule of thumb
@@ -186,7 +186,7 @@ PindeX will:
 4. Register the project in `~/.pindex/registry.json`
 5. Inject a PindeX workflow section into `CLAUDE.md` (created if missing)
 6. Install two Claude Code hooks, both in `.claude/settings.local.json` (both marked with `"_pindex": "pindex-hook"`; your own hooks are kept). They contain machine-specific absolute paths, so `pindex` adds that file to `.gitignore` (together with `.pindex/`):
-   - `PreToolUse` (matcher `Read`, 5 s timeout) — when the agent reads a whole source file that is indexed and unchanged since indexing, the hook injects a compact symbol outline (`name(kind)@start-end`, max 40 symbols) as context. Targeted reads (`offset`/`limit`), unindexed or modified files and documents are left alone; it fails open on any error. Set `PINDEX_HOOK_STRICT=1` to deny the first whole-file read per session and file instead (the outline is the reason shown to the model). The old no-op `PreToolUse` entry in `.claude/settings.json` is removed automatically on re-run (no `--force` needed)
+   - `PreToolUse` (matcher `Read|Bash|Grep`, 5 s timeout) — when the agent reads a whole source file (`Read` without `offset`/`limit`, or a single Bash `cat`/`bat`/`less`/`more`/`nl` of one file) that is indexed and unchanged since indexing, the hook injects a compact symbol outline (`name(kind)@start-end`, max 40 symbols) as context. Targeted reads (`offset`/`limit`), unindexed or modified files and documents are left alone; it fails open on any error. Set `PINDEX_HOOK_STRICT=1` to deny the first whole-file read per session and file instead (the outline is the reason shown to the model). When the agent searches for a plain identifier (`Grep` tool, Bash `grep`/`rg`/`git grep`), the hook lists up to 10 indexed definitions of that name and points to `find_usages` (searches are never denied). Bash commands with pipes, redirects or chains are ignored. The old no-op `PreToolUse` entry in `.claude/settings.json` is removed automatically on re-run (no `--force` needed); an entry with the old `Read` matcher is upgraded
    - `SessionStart` — starts the dashboard in the background (`gui --no-open`). A pindex `SessionStart` entry left in `settings.json` by older versions is moved there automatically
 
 Output:
@@ -397,6 +397,21 @@ Shortest call chain from symbol A to symbol B, resolved through the call graph.
 | `max_depth` | number | | Max call hops (default 6, max 12) |
 
 **Returns:** `{ path: [{ from, to, file, line, confidence }], hops }`, `{ path: null, hops: 0 }` when no chain exists within `max_depth`, or `{ path: [], hops: 0 }` when `from` and `to` are the same symbol. Module-level calls are not traversed. An ambiguous or unknown endpoint returns `{ error: "ambiguous", side, candidates }` / `{ error: "not_found", side }`. Primary repo only (no `repos` param).
+
+---
+
+### `get_affected`
+
+Impact analysis: which symbols and files are affected by a change, through the reverse call graph.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `files` | string[] | | Changed files (project-relative). Every symbol in them counts as changed. Without `files`, PindeX reads `git diff -U0 <base>` plus untracked files |
+| `base` | string | | Git ref to diff against (default `HEAD`, i.e. uncommitted changes) |
+| `max_depth` | number | | Caller levels to follow (default 3, max 8) |
+| `limit` | number | | Max affected callers (default 100, max 500) |
+
+**Returns:** `{ changed: [{ symbol, kind, file, line }], affected: [{ symbol, kind, file, line, depth, via, confidence }], affected_files, truncated }`. Changed symbols are those whose indexed line range overlaps a changed hunk. `affected` lists callers of callers up to `max_depth` (`via` = the callee it reaches, `confidence` = `INFERRED` if any edge on the path is inferred). `affected_files` adds files that import a changed file. Errors as data: `{ error: "invalid_base" }`, `{ error: "git_failed", message }`. Primary repo only.
 
 ---
 
@@ -787,6 +802,7 @@ Opens `http://localhost:7841` — reads **all** registered project databases dir
 - Indexed file and symbol counts
 - Session history
 - Average savings % across all projects
+- **Graph** tab in the project detail: interactive file graph (force layout on a canvas; drag, zoom, pan, hover, click highlights neighbours). Nodes are the 150 most connected files (`/api/projects/:hash/graph?max=20..400`), colored by community, links weighted by calls and imports
 
 The GUI refreshes automatically (default 15 seconds) and works even when no `pindex-server` is running. Use the slider in the header to adjust the refresh interval from 1–60 seconds.
 
