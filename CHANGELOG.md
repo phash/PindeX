@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.1 — 2026-11-29
+
+- Claude Code plugin: the MCP server is started with `npx -y --allow-scripts=better-sqlite3 -p pindex pindex-server`. npm 11.x and later block install scripts by default, so `better-sqlite3` had no native binary and the plugin's server crashed on start.
+- README: install with `npm install -g pindex --allow-scripts=better-sqlite3` for the same reason.
+
 ## 1.9.0 — 2026-11-29
 
 Four features taken over from a comparison with graphify.

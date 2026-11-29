@@ -1,6 +1,6 @@
 {
   "name": "pindex",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Structural codebase indexer (MCP): targeted navigation tools (search_symbols, get_file_summary, find_usages, get_dependencies, session memory) that cut token usage in AI coding sessions. Self-configuring — no per-project setup.",
   "author": {
     "name": "phash",
@@ -21,7 +21,7 @@
   "mcpServers": {
     "pindex": {
       "command": "npx",
-      "args": ["-y", "-p", "pindex", "pindex-server"],
+      "args": ["-y", "--allow-scripts=better-sqlite3", "-p", "pindex", "pindex-server"],
       "env": {
         "PROJECT_ROOT": "${CLAUDE_PROJECT_DIR}"
       }

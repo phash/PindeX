@@ -131,8 +131,10 @@ PindeX is beneficial when:
 ### Install from npm (recommended)
 
 ```bash
-npm install -g pindex
+npm install -g pindex --allow-scripts=better-sqlite3
 ```
+
+npm 11.x and later block dependency install scripts by default, so `better-sqlite3` ends up without its native binary (`Could not locate the bindings file`). `--allow-scripts=better-sqlite3` lets only that package fetch its prebuilt binary; the tree-sitter grammars load their bundled prebuilds without install scripts. On older npm the flag is ignored with a warning.
 
 ### Install as a Claude Code plugin
 
