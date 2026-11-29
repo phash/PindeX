@@ -109,9 +109,12 @@ export function isBuiltinMethodNoise(edge: CallEdge): boolean {
   return edge.foreignReceiver && BUILTIN_METHOD_NAMES.has(edge.to.name);
 }
 
+/** Receivers naming the current instance (JS/Java/C# `this`, Python/Ruby/Rust `self`, PHP `$this`). */
+const SELF_RECEIVERS: ReadonlySet<string> = new Set(['this', 'self', '$this']);
+
 /** Member call on some other object (`date.format()`), i.e. receiver type unknown. */
 export function isForeignReceiver(receiver: string | null): boolean {
-  return receiver !== null && receiver !== 'this';
+  return receiver !== null && !SELF_RECEIVERS.has(receiver);
 }
 
 function resolveOne(

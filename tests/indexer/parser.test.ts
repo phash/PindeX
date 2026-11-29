@@ -652,9 +652,10 @@ describe('regex parser: Python (parseFile *.py)', () => {
 
     const kinds = symKinds(result.symbols);
     expect(kinds.Animal).toBe('class');
-    // The Python regex anchors def/class at column 0 (^), so the indented
-    // method 'speak' is intentionally not captured.
-    expect(kinds.speak).toBeUndefined();
+    // The Python regex anchors def/class at column 0 (^) and misses the indented
+    // method 'speak'; the tree-sitter grammar (loaded via createRequire, which the
+    // vi.mock in tests/setup.ts does not intercept) adds it as a method.
+    expect(kinds.speak).toBe('method');
     expect(kinds.fetch).toBe('function');   // async def at column 0
     expect(kinds.helper).toBe('function');
     // fetch lands on its real line (10)
