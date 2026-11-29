@@ -417,6 +417,7 @@ describe('TOOL_SCHEMAS', () => {
       'save_context',
       'get_session_memory',
       'get_call_path',
+      'get_affected',
     ];
     expect(Object.keys(TOOL_SCHEMAS).sort()).toEqual(expectedTools.sort());
   });

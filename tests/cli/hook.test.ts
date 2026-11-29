@@ -126,7 +126,7 @@ describe('runPreToolUseHook', () => {
   it('fails open on every unusable input', () => {
     expect(run(stdin())).toBe(''); // DB missing
     index('src/a.ts', SRC);
-    expect(run(stdin({ tool_name: 'Grep' }))).toBe('');
+    expect(run(stdin({ tool_name: 'Glob' }))).toBe('');
     expect(run('not json')).toBe('');
     expect(run(stdin({}, { file_path: '/etc/passwd' }))).toBe('');
     expect(run(stdin({}, { file_path: join(root, 'src', 'b.ts') }))).toBe(''); // not indexed
@@ -162,5 +162,117 @@ describe('runPreToolUseHook', () => {
     expect(run(stdin())).toBe('');
     expect(run(stdin(), { PINDEX_HOOK_STRICT: '1' })).toBe('');
     expect(existsSync(stateDir)).toBe(false);
+  });
+  describe('Bash whole-file readers', () => {
+    const bash = (command: string, over: Record<string, unknown> = {}) =>
+      JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command }, ...over });
+
+    it('treats cat <file> like a whole-file Read (relative to cwd)', () => {
+      index('src/a.ts', SRC);
+      const ctx: string = JSON.parse(run(bash('cat src/a.ts'))).hookSpecificOutput.additionalContext;
+      expect(ctx).toContain('src/a.ts');
+      expect(ctx).toContain('alpha(function)@1-1');
+      const ctx2: string = JSON.parse(run(bash(`bat -n "${join(root, 'src', 'a.ts')}"`))).hookSpecificOutput.additionalContext;
+      expect(ctx2).toContain('beta(function)');
+      for (const c of ['less', 'more', 'nl']) expect(run(bash(`${c} 'src/a.ts'`))).toContain('alpha(function)');
+    });
+
+    it('resolves relative to a cwd below the project root', () => {
+      index('src/a.ts', SRC);
+      expect(run(bash('cat a.ts', { cwd: join(root, 'src') }))).toContain('alpha(function)');
+    });
+
+    it('says nothing for compound commands, redirections and substitutions', () => {
+      index('src/a.ts', SRC);
+      for (const c of [
+        'cat src/a.ts | head', 'cat src/a.ts; ls', 'cat src/a.ts && ls', 'cat src/a.ts || ls',
+        'cat src/a.ts > x', 'cat < src/a.ts', 'cat $(echo src/a.ts)', 'cat `echo src/a.ts`', 'cat src/a.ts\nls',
+        'cat src/a.ts\n',
+      ]) expect(run(bash(c))).toBe('');
+    });
+
+    it('says nothing for ranged readers, other commands and multiple files', () => {
+      index('src/a.ts', SRC);
+      expect(run(bash('head src/a.ts'))).toBe('');
+      expect(run(bash('tail -n 20 src/a.ts'))).toBe('');
+      expect(run(bash("sed -n '1,5p' src/a.ts"))).toBe('');
+      expect(run(bash('awk 1 src/a.ts'))).toBe('');
+      expect(run(bash('cat src/a.ts src/a.ts'))).toBe('');
+      expect(run(bash('cat'))).toBe('');
+      expect(run(bash('cat "src/a.ts'))).toBe(''); // unbalanced quote
+    });
+
+    it('strict mode denies the first cat per session and file, sharing state with Read', () => {
+      index('src/a.ts', SRC);
+      const env = { PINDEX_HOOK_STRICT: '1' };
+      const first = JSON.parse(run(bash('cat src/a.ts'), env)).hookSpecificOutput;
+      expect(first.permissionDecision).toBe('deny');
+      expect(first.permissionDecisionReason).toContain('alpha(function)');
+      const read = JSON.parse(run(stdin(), env)).hookSpecificOutput;
+      expect(read.permissionDecision).toBeUndefined();
+      expect(read.additionalContext).toContain('src/a.ts');
+    });
+  });
+
+  describe('searches', () => {
+    const grep = (pattern: string) =>
+      JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Grep', tool_input: { pattern } });
+    const bash = (command: string) =>
+      JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command } });
+
+    it('points a Grep for an indexed identifier at its definitions', () => {
+      index('src/a.ts', SRC);
+      const out = JSON.parse(run(grep('alpha'))).hookSpecificOutput;
+      expect(out.hookEventName).toBe('PreToolUse');
+      expect(out.permissionDecision).toBeUndefined();
+      expect(out.additionalContext).toContain('[PindeX] `alpha` is indexed: src/a.ts:1 (function)');
+      expect(out.additionalContext).toContain('find_usages("alpha")');
+    });
+
+    it('never denies a search, even in strict mode', () => {
+      index('src/a.ts', SRC);
+      const out = JSON.parse(run(grep('alpha'), { PINDEX_HOOK_STRICT: '1' })).hookSpecificOutput;
+      expect(out.permissionDecision).toBeUndefined();
+      expect(out.additionalContext).toContain('`alpha`');
+    });
+
+    it('strips word-boundary markers and handles rg / grep -e / git grep', () => {
+      index('src/a.ts', SRC);
+      expect(run(bash('rg -n "\\bbeta\\b"'))).toContain('`beta` is indexed: src/a.ts:2 (function)');
+      expect(run(grep('\\<alpha\\>'))).toContain('`alpha` is indexed');
+      expect(run(bash('grep -rn -e alpha src'))).toContain('`alpha` is indexed');
+      expect(run(bash("git grep -n 'beta'"))).toContain('`beta` is indexed');
+      expect(run(bash('grep alpha src/a.ts'))).toContain('`alpha` is indexed');
+    });
+
+    it('says nothing for regexes, short or unknown names and compound commands', () => {
+      index('src/a.ts', SRC);
+      expect(run(grep('alp.*a'))).toBe('');
+      expect(run(grep('alpha|beta'))).toBe('');
+      expect(run(grep('ab'))).toBe('');
+      expect(run(grep('gamma'))).toBe('');
+      expect(run(bash('rg -n "foo(bar"'))).toBe('');
+      expect(run(bash('rg alpha | head'))).toBe('');
+      expect(run(bash('rg'))).toBe('');
+      expect(run(bash('grep -f alpha src'))).toBe('');
+    });
+
+    it('lists at most 10 definitions ordered by path and line, sanitized', () => {
+      index('src/a.ts', SRC, 'typescript', 0);
+      const db = new Database(join(root, '.pindex', 'index.db'));
+      const ins = db.prepare("INSERT INTO files (path, language, hash, raw_token_estimate) VALUES (?, 'typescript', 'h', 1)");
+      const sym = db.prepare("INSERT INTO symbols (file_id, name, kind, signature, start_line, end_line) VALUES (?, 'dup', ?, 's', ?, ?)");
+      for (let i = 11; i >= 0; i--) {
+        const id = ins.run(`src/f${String(i).padStart(2, '0')}\u0007.ts`).lastInsertRowid;
+        sym.run(id, 'function\nx', 5, 6);
+      }
+      db.close();
+      const ctx: string = JSON.parse(run(grep('dup'))).hookSpecificOutput.additionalContext;
+      expect(ctx).not.toMatch(/[\u0000-\u001f]/);
+      expect(ctx.indexOf('src/f00')).toBeLessThan(ctx.indexOf('src/f01'));
+      expect(ctx).toContain('src/f09');
+      expect(ctx).not.toContain('src/f10');
+      expect(ctx.length).toBeLessThanOrEqual(4096);
+    });
   });
 });

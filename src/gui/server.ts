@@ -15,6 +15,7 @@ import {
   type RegistryEntry,
 } from '../cli/project-detector.js';
 import { isAllowedHost, isAllowedOrigin } from '../util/net.js';
+import { buildGraphView } from '../graph/file-graph.js';
 
 // ─── Per-project stats ─────────────────────────────────────────────────────
 
@@ -168,6 +169,29 @@ export function createGuiApp(): express.Application {
     } catch (err) {
       process.stderr.write(`[pindex] DB query failed for project detail ${req.params.hash}: ${err}\n`);
       return res.json({ files: [], symbols: [], tokenLog: [] });
+    } finally {
+      db?.close();
+    }
+  });
+
+  app.get('/api/projects/:hash/graph', (req, res) => {
+    const entry = getCachedRegistry().find((p) => p.hash === req.params.hash);
+    if (!entry) return res.status(404).json({ error: 'project not found' });
+
+    const empty = { nodes: [], links: [], communities: [], truncated: false, totalNodes: 0 };
+    const rawMax = parseInt(String(req.query.max ?? ''), 10);
+    const max = Number.isFinite(rawMax) ? Math.min(400, Math.max(20, rawMax)) : 150;
+
+    const dbPath = getProjectIndexPath(entry.path);
+    if (!existsSync(dbPath)) return res.json(empty);
+
+    let db: InstanceType<typeof Database> | null = null;
+    try {
+      db = new Database(dbPath, { readonly: true });
+      return res.json(buildGraphView(db, max));
+    } catch (err) {
+      process.stderr.write(`[pindex] DB query failed for project graph ${req.params.hash}: ${err}\n`);
+      return res.json(empty);
     } finally {
       db?.close();
     }
@@ -419,6 +443,13 @@ function buildDashboardHtml(): string {
     .search-input{width:100%;background:#0d1117;border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;font-size:.85rem;margin-bottom:12px;font-family:inherit}
     .search-input:focus{outline:none;border-color:var(--accent)}
     .hint{color:var(--muted);font-size:.75rem;margin-top:8px}
+    .graph-wrap{position:relative;border:1px solid var(--border);border-radius:8px;background:#0d1117;margin:8px 0;overflow:hidden}
+    .graph-wrap canvas{display:block;cursor:grab;touch-action:none}
+    .graph-tip{display:none;position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:.75rem;max-width:260px;color:var(--muted)}
+    .graph-tip-path{color:var(--text);font-family:monospace;word-break:break-all;margin-bottom:2px}
+    .graph-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.75rem;color:var(--muted)}
+    .graph-leg-item{display:inline-flex;align-items:center;gap:6px}
+    .graph-sw{width:10px;height:10px;border-radius:50%;display:inline-block}
   </style>
 </head>
 <body>
@@ -464,12 +495,14 @@ function buildDashboardHtml(): string {
       <button class="tab" onclick="switchTab('tab-sym',this)">Symbols</button>
       <button class="tab" onclick="switchTab('tab-tok',this)">Token Log</button>
       <button class="tab" onclick="switchTab('tab-sessions',this)">Sessions</button>
+      <button class="tab" onclick="switchTab('tab-graph',this)">Graph</button>
     </div>
     <div id="tab-ov"       class="tab-panel active"></div>
     <div id="tab-files"    class="tab-panel"></div>
     <div id="tab-sym"      class="tab-panel"></div>
     <div id="tab-tok"      class="tab-panel"></div>
     <div id="tab-sessions" class="tab-panel"></div>
+    <div id="tab-graph"    class="tab-panel"></div>
   </div>
 </div>
 
@@ -636,17 +669,19 @@ function renderSessionGrid(sessions) {
   });
 }
 
-function closeModal() { document.getElementById('modal').classList.remove('open'); }
+function closeModal() { stopGraph(); document.getElementById('modal').classList.remove('open'); }
 
 function switchTab(id, btn) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
+  if (id === 'tab-graph') loadGraph();
 }
 
 async function openDetail(hash, name) {
   document.getElementById('modal-title').textContent = name;
+  stopGraph(); _graphHash = hash; _graphLoaded = false;
   document.getElementById('modal').classList.add('open');
   document.querySelectorAll('.tab-panel').forEach(p => { p.classList.remove('active'); p.textContent = 'Loading\u2026'; });
   document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', i===0));
@@ -667,6 +702,160 @@ async function openDetail(hash, name) {
   renderFiles(detail.files);
   renderSymbols(detail.symbols);
   renderTok(detail.tokenLog);
+}
+
+// ─── File-dependency graph (lazy, canvas, force-directed) ─────────────────
+// All data-derived text goes through textContent (el()), never innerHTML.
+const GRAPH_COLORS = ['#58a6ff','#3fb950','#d29922','#f778ba','#a371f7','#ff7b72','#39c5cf','#e3b341','#7ee787','#ffa657','#79c0ff','#d2a8ff'];
+let _graphHash = null, _graphLoaded = false, _graphStop = null;
+const graphColor = c => c < 0 ? '#8b949e' : GRAPH_COLORS[c % GRAPH_COLORS.length];
+function stopGraph() { if (_graphStop) _graphStop(); _graphStop = null; }
+
+async function loadGraph() {
+  if (_graphLoaded || !_graphHash) return;
+  _graphLoaded = true;
+  const hash = _graphHash;
+  const panel = document.getElementById('tab-graph');
+  panel.textContent = 'Loading…';
+  let data;
+  try {
+    const r = await fetch('/api/projects/' + encodeURIComponent(hash) + '/graph');
+    data = await r.json();
+  } catch (e) { data = { nodes: [], links: [], communities: [] }; }
+  if (hash === _graphHash) renderGraph(panel, data);
+}
+
+function renderGraph(panel, data) {
+  stopGraph();
+  panel.textContent = '';
+  if (!data.nodes || !data.nodes.length) { panel.appendChild(el('div', 'no-data', 'No file dependencies indexed.')); return; }
+  panel.appendChild(el('div', 'hint', data.nodes.length + ' files, ' + data.links.length + ' links' +
+    (data.truncated ? ' (top ' + data.nodes.length + ' of ' + data.totalNodes + ' by degree)' : '') +
+    ' — drag nodes, wheel to zoom, drag background to pan, click a node to highlight its neighbours'));
+  const wrap = el('div', 'graph-wrap');
+  const canvas = document.createElement('canvas');
+  const tip = el('div', 'graph-tip');
+  wrap.appendChild(canvas); wrap.appendChild(tip); panel.appendChild(wrap);
+  const legend = el('div', 'graph-legend'), labels = new Map();
+  (data.communities || []).forEach(c => {
+    labels.set(c.id, c.label);
+    const item = el('span', 'graph-leg-item'), sw = el('span', 'graph-sw');
+    sw.style.background = graphColor(c.id);
+    item.appendChild(sw); item.appendChild(document.createTextNode(c.label + ' (' + c.size + ')'));
+    legend.appendChild(item);
+  });
+  panel.appendChild(legend);
+
+  const W = wrap.clientWidth || 840, H = 460, dpr = window.devicePixelRatio || 1;
+  canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  const ctx = canvas.getContext('2d');
+  const idx = new Map();
+  const nodes = data.nodes.map((n, i) => {
+    idx.set(n.id, i);
+    const a = i * 2.399963, rad = 12 * Math.sqrt(i + 1); // phyllotaxis seed: deterministic, no overlaps
+    return Object.assign({}, n, { x: W / 2 + rad * Math.cos(a), y: H / 2 + rad * Math.sin(a), vx: 0, vy: 0, r: 3 + 2 * Math.sqrt(n.degree), nb: new Set() });
+  });
+  const links = data.links.filter(l => idx.has(l.source) && idx.has(l.target)).map(l => {
+    const s = nodes[idx.get(l.source)], t = nodes[idx.get(l.target)];
+    s.nb.add(t); t.nb.add(s);
+    return { s: s, t: t, w: l.weight };
+  });
+  const maxW = links.reduce((m, l) => Math.max(m, l.w), 1);
+  const view = { k: 1, x: 0, y: 0 };
+  let alpha = 1, raf = 0, drag = null, pan = null, hover = null, selected = null, moved = false;
+
+  function tick() {
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j];
+      let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+      if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.5; }
+      const d = Math.sqrt(d2), f = Math.min(20, 900 / d2) * alpha;
+      a.vx -= dx / d * f; a.vy -= dy / d * f; b.vx += dx / d * f; b.vy += dy / d * f;
+    }
+    links.forEach(l => {
+      const dx = l.t.x - l.s.x, dy = l.t.y - l.s.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - 60) * 0.02 * alpha;
+      l.s.vx += dx / d * f; l.s.vy += dy / d * f; l.t.vx -= dx / d * f; l.t.vy -= dy / d * f;
+    });
+    nodes.forEach(p => {
+      if (p === drag) { p.vx = p.vy = 0; return; }
+      p.vx = (p.vx + (W / 2 - p.x) * 0.005 * alpha) * 0.6;
+      p.vy = (p.vy + (H / 2 - p.y) * 0.005 * alpha) * 0.6;
+      p.x += p.vx; p.y += p.vy;
+    });
+    alpha *= 0.985; // ~300 ticks until cool
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
+    const f = selected;
+    links.forEach(l => {
+      const on = !f || l.s === f || l.t === f;
+      ctx.globalAlpha = on ? 0.6 : 0.07;
+      ctx.strokeStyle = on && f ? '#c9d1d9' : '#484f58';
+      ctx.lineWidth = 0.6 + 2.4 * l.w / maxW;
+      ctx.beginPath(); ctx.moveTo(l.s.x, l.s.y); ctx.lineTo(l.t.x, l.t.y); ctx.stroke();
+    });
+    nodes.forEach(p => {
+      ctx.globalAlpha = !f || p === f || f.nb.has(p) ? 1 : 0.15;
+      ctx.fillStyle = graphColor(p.community);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      if (p === f || p === hover) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke(); }
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  const hot = () => alpha > 0.01 || drag;
+  function frame() { if (hot()) tick(); draw(); raf = hot() ? requestAnimationFrame(frame) : 0; }
+  const kick = () => { if (!raf) raf = requestAnimationFrame(frame); };
+  _graphStop = () => { cancelAnimationFrame(raf); raf = -1; }; // -1 blocks further kicks
+
+  function toWorld(e) {
+    const b = canvas.getBoundingClientRect();
+    return { x: (e.clientX - b.left - view.x) / view.k, y: (e.clientY - b.top - view.y) / view.k };
+  }
+  function pick(w) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const p = nodes[i], dx = p.x - w.x, dy = p.y - w.y;
+      if (dx * dx + dy * dy <= (p.r + 2) * (p.r + 2)) return p;
+    }
+    return null;
+  }
+  canvas.addEventListener('pointerdown', e => {
+    canvas.setPointerCapture(e.pointerId);
+    moved = false; drag = pick(toWorld(e));
+    if (drag) alpha = Math.max(alpha, 0.3); else pan = { x: e.clientX - view.x, y: e.clientY - view.y };
+    kick();
+  });
+  canvas.addEventListener('pointermove', e => {
+    const w = toWorld(e);
+    if (drag) { drag.x = w.x; drag.y = w.y; moved = true; alpha = Math.max(alpha, 0.3); kick(); }
+    else if (pan) { view.x = e.clientX - pan.x; view.y = e.clientY - pan.y; moved = true; kick(); }
+    const h = drag || pick(w);
+    if (h !== hover) { hover = h; kick(); }
+    if (!h) { tip.style.display = 'none'; return; }
+    tip.textContent = '';
+    tip.appendChild(el('div', 'graph-tip-path', h.id));
+    tip.appendChild(el('div', '', (labels.get(h.community) || 'community ' + h.community) + ' · degree ' + h.degree + ' · ' + h.language));
+    const b = wrap.getBoundingClientRect();
+    tip.style.left = Math.min(e.clientX - b.left + 12, W - 270) + 'px';
+    tip.style.top = Math.min(e.clientY - b.top + 12, H - 60) + 'px';
+    tip.style.display = 'block';
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (!moved) { const p = pick(toWorld(e)); selected = p && p !== selected ? p : null; kick(); }
+    drag = null; pan = null;
+  });
+  canvas.addEventListener('pointerleave', () => { tip.style.display = 'none'; if (hover) { hover = null; kick(); } });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const b = canvas.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
+    const k = Math.min(8, Math.max(0.2, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view.x = mx - (mx - view.x) * k / view.k; view.y = my - (my - view.y) * k / view.k; view.k = k;
+    kick();
+  }, { passive: false });
+  kick();
 }
 
 function el(tag, cls, text) {

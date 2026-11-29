@@ -97,6 +97,17 @@ describe('call graph resolution', () => {
     expect(edges[0].confidence).toBe('EXTRACTED');
   });
 
+  it.each(['self', '$this'])('receiver %s restricts the same-file step to methods like this', (receiver) => {
+    const a = insertTestFile(db, { path: 'src/a.py' });
+    insertTestSymbol(db, { fileId: a, name: 'save', kind: 'function', startLine: 1 });
+    const method = insertTestSymbol(db, { fileId: a, name: 'save', kind: 'method', startLine: 10 });
+    insertTestRef(db, a, 'save', 12, { receiver });
+
+    const { edges } = buildCallGraph(db);
+    expect(edges).toHaveLength(1);
+    expect(edges[0].to.id).toBe(method);
+  });
+
   it('member call on a non-this receiver never resolves via same file or import', () => {
     const a = insertTestFile(db, { path: 'src/a.ts' });
     const b = insertTestFile(db, { path: 'src/b.ts', hash: 'b' });

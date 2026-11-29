@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.9.0 — 2026-11-29
+
+Four features taken over from a comparison with graphify.
+
+### PreToolUse hook covers Bash and searches
+
+- Matcher is now `Read|Bash|Grep`. A single Bash `cat`/`bat`/`less`/`more`/`nl` of one indexed, unchanged file is treated like a whole-file `Read`: the symbol outline is added as context, and with `PINDEX_HOOK_STRICT=1` the first full read per session and file is denied (state shared with `Read`). Commands with pipes, redirects, chains or substitutions, and ranged readers (`head`, `tail`, `sed`, `awk`) are ignored.
+- A `Grep` tool call or Bash `grep`/`rg`/`git grep` whose pattern is a plain identifier (≥ 3 characters, `\b…\b` / `\<…\>` stripped) gets a hint with up to 10 indexed definitions of that name and a pointer to `find_usages`. Searches are never denied.
+- Re-run `pindex` in each project: entries with the old `Read` matcher are upgraded automatically.
+
+### New tool `get_affected` (17 tools now)
+
+- Impact analysis of a change. Changed symbols come from `files` or from `git diff -U0 <base>` (default `HEAD`) plus untracked files; PindeX then walks the reverse call graph up to `max_depth` (default 3, max 8). Returns `{ changed, affected: [{ symbol, kind, file, line, depth, via, confidence }], affected_files, truncated }`. `affected_files` also lists files importing a changed file. Invalid refs return `{ error: "invalid_base" }`, git failures `{ error: "git_failed", message }`. Primary repo only; part of the core tool set.
+
+### Call graph for Python, Go, Java, Rust, C#, Ruby and PHP
+
+- New optional dependencies: tree-sitter grammars for these 7 languages (prebuilt binaries, compatible with tree-sitter 0.21). The regex extractors still produce symbols and imports; tree-sitter adds real symbol end lines, definitions the regex misses (e.g. Python methods in classes, Rust functions in `impl` blocks, as kind `method`) and call / `new` references. `find_usages`, `get_call_path`, `get_affected`, hubs and communities now work for these languages.
+- `self` (Python, Ruby, Rust) and `$this` (PHP) count as the current object like `this`.
+- Without the grammars (e.g. `--no-optional`) or on a parse error, files fall back to the plain regex result. Kotlin stays regex-only without call graph.
+- The first re-index after upgrading records session observations for the newly found symbols once.
+
+### Graph view in the dashboard
+
+- `pindex-gui`: new **Graph** tab in the project detail with an interactive file graph (canvas force layout; drag, wheel zoom, pan, hover tooltip, click highlights neighbours, community legend). Nodes are the most connected files colored by community; links are weighted by calls and imports. Endpoint `GET /api/projects/:hash/graph?max=20..400` (default 150).
+
 ## 1.8.1 — 2026-10-24
 
 - Security updates for production dependencies: `body-parser` 1.20.9 / 2.4.0 (GHSA-27r3-jxmh-p828, DoS via trailing bytes after a compressed body) and `zod` 4.6.7 (GHSA-mrhx-c7xc-m3w5, memory exhaustion on oversized constrained collections).

@@ -439,7 +439,7 @@ describe('injectClaudeSettings', () => {
     const pre = local.hooks.PreToolUse;
     expect(pre).toHaveLength(1);
     expect(pre[0]._pindex).toBe('pindex-hook');
-    expect(pre[0].matcher).toBe('Read');
+    expect(pre[0].matcher).toBe('Read|Bash|Grep');
     expect(pre[0].hooks[0].timeout).toBe(5);
     const { command, args } = nodeScriptCommand('cli/hook-main.js');
     expect(isAbsolute(command)).toBe(true);
@@ -477,7 +477,7 @@ describe('injectClaudeSettings', () => {
       join(claudeDir, 'settings.local.json'),
       JSON.stringify({
         hooks: {
-          PreToolUse: [{ _pindex: 'pindex-hook', matcher: 'Read', hooks: [{ type: 'command', command: `"${command}" "${hookMainPath()}"`, timeout: 5 }] }],
+          PreToolUse: [{ _pindex: 'pindex-hook', matcher: 'Read|Bash|Grep', hooks: [{ type: 'command', command: `"${command}" "${hookMainPath()}"`, timeout: 5 }] }],
           SessionStart: [{ _pindex: 'pindex-hook', hooks: [{ type: 'command', command: `"${command}" "${args[0]}" gui --no-open` }] }],
         },
       }),
@@ -503,6 +503,21 @@ describe('injectClaudeSettings', () => {
     expect(shared.hooks).toBeUndefined();
     const local = JSON.parse(readFileSync(join(claudeDir, 'settings.local.json'), 'utf-8'));
     expect(local.hooks.PreToolUse[0].hooks[0].command).toContain('hook-main.js');
+    expect(injectClaudeSettings(tempDir)).toBe('skipped');
+  });
+
+  it('upgrades a current-command PreToolUse entry with the old matcher "Read" without --force', () => {
+    const claudeDir = join(tempDir, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
+    injectClaudeSettings(tempDir);
+    const lp = join(claudeDir, 'settings.local.json');
+    const local = JSON.parse(readFileSync(lp, 'utf-8'));
+    local.hooks.PreToolUse[0].matcher = 'Read';
+    writeFileSync(lp, JSON.stringify(local), 'utf-8');
+    expect(injectClaudeSettings(tempDir)).toBe('added');
+    const next = JSON.parse(readFileSync(lp, 'utf-8'));
+    expect(next.hooks.PreToolUse).toHaveLength(1);
+    expect(next.hooks.PreToolUse[0].matcher).toBe('Read|Bash|Grep');
     expect(injectClaudeSettings(tempDir)).toBe('skipped');
   });
 
