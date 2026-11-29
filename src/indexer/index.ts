@@ -4,7 +4,7 @@ import { glob } from 'glob';
 import type Database from 'better-sqlite3';
 import type { IndexResult, ParsedFile, ParsedImport } from '../types.js';
 import { ParsePool } from './parse-pool.js';
-import { parseFile, parseDocument, hashContent, isDocumentLanguage } from './parser.js';
+import { parseFile, parseDocument, hashContent, isDocumentLanguage, reassignCallers } from './parser.js';
 import {
   upsertFile,
   upsertSymbol,
@@ -318,7 +318,12 @@ export class Indexer {
       if (this.lsp.ready) {
         const upgraded = await this.lsp.getDocumentSymbols(relativePath, content);
         if (upgraded) {
-          parsed = { ...parsed, symbols: upgraded.symbols, imports: upgraded.imports };
+          parsed = {
+            ...parsed,
+            symbols: upgraded.symbols,
+            imports: upgraded.imports,
+            references: reassignCallers(parsed.references, upgraded.symbols),
+          };
         }
       }
     }

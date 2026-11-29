@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { getTsLanguageSpec, loadTsGrammar, type CallSite, type TsLanguageSpec } from './ts-languages.js';
 import type { AstNode, ParsedFile, ParsedSymbol, ParsedImport, ParsedReference, SymbolKind, ParsedDocument, DocumentChunk } from '../types.js';
 
 // CJS require wrapper — needed because tree-sitter ships as CommonJS but this
@@ -543,39 +544,45 @@ function extractSfcScript(content: string): string {
 
 const MAX_RECEIVER_LENGTH = 60;
 
-/** Extracts raw call/new references. Callees that are not a plain identifier or
- *  member expression (e.g. foo()(), arr[0]()) are skipped. */
-export function extractReferences(rootNode: AstNode, symbols: ParsedSymbol[]): ParsedReference[] {
+/** Innermost symbol whose range contains `line` (ties → the later/smaller one). */
+function enclosingSymbol(symbols: ParsedSymbol[], line: number): ParsedSymbol | null {
+  let enclosing: ParsedSymbol | null = null;
+  for (const sym of symbols) {
+    if (sym.startLine <= line && line <= sym.endLine &&
+        (!enclosing || sym.endLine - sym.startLine <= enclosing.endLine - enclosing.startLine)) {
+      enclosing = sym;
+    }
+  }
+  return enclosing;
+}
+
+/** Re-attributes references to the innermost enclosing symbol of a different symbol
+ *  set (e.g. after the LSP replaced the regex symbols of a Python file). */
+export function reassignCallers(refs: ParsedReference[], symbols: ParsedSymbol[]): ParsedReference[] {
+  return refs.map((ref) => {
+    const enclosing = enclosingSymbol(symbols, ref.line);
+    return { ...ref, caller: enclosing?.name ?? null, callerLine: enclosing?.startLine ?? null };
+  });
+}
+
+/** Shared reference collector: maps each node of `nodeTypes` to a call site via
+ *  `resolve` (null = skip), attaches the enclosing caller and dedupes. */
+function collectReferences(
+  rootNode: AstNode,
+  symbols: ParsedSymbol[],
+  nodeTypes: string[],
+  resolve: (node: AstNode) => CallSite | null,
+): ParsedReference[] {
   const refs: ParsedReference[] = [];
   const seen = new Set<string>();
 
-  for (const node of rootNode.descendantsOfType(['call_expression', 'new_expression'])) {
-    const isNew = node.type === 'new_expression';
-    const target = node.childForFieldName(isNew ? 'constructor' : 'function');
-    if (!target) continue;
-
-    let callee: string;
-    let receiver: string | null = null;
-    if (target.type === 'identifier') {
-      callee = target.text;
-    } else if (target.type === 'member_expression') {
-      const prop = target.childForFieldName('property');
-      const obj = target.childForFieldName('object');
-      if (!prop || !obj) continue;
-      callee = prop.text;
-      receiver = obj.text.slice(0, MAX_RECEIVER_LENGTH);
-    } else {
-      continue;
-    }
+  for (const node of rootNode.descendantsOfType(nodeTypes)) {
+    const site = resolve(node);
+    if (!site) continue;
+    const { callee, receiver, isNew } = site;
 
     const line = node.startPosition.row + 1;
-    let enclosing: ParsedSymbol | null = null;
-    for (const sym of symbols) {
-      if (sym.startLine <= line && line <= sym.endLine &&
-          (!enclosing || sym.endLine - sym.startLine <= enclosing.endLine - enclosing.startLine)) {
-        enclosing = sym;
-      }
-    }
+    const enclosing = enclosingSymbol(symbols, line);
     const caller = enclosing?.name ?? null;
     const key = `${callee}\0${receiver}\0${line}\0${caller}\0${isNew}`;
     if (seen.has(key)) continue;
@@ -590,6 +597,55 @@ export function extractReferences(rootNode: AstNode, symbols: ParsedSymbol[]): P
     });
   }
   return refs;
+}
+
+/** TS/JS call site: callees that are not a plain identifier or member expression
+ *  (e.g. foo()(), arr[0]()) are skipped. */
+function resolveTsCall(node: AstNode): CallSite | null {
+  const isNew = node.type === 'new_expression';
+  const target = node.childForFieldName(isNew ? 'constructor' : 'function');
+  if (!target) return null;
+  if (target.type === 'identifier') return { callee: target.text, receiver: null, isNew };
+  if (target.type === 'member_expression') {
+    const prop = target.childForFieldName('property');
+    const obj = target.childForFieldName('object');
+    if (!prop || !obj) return null;
+    return { callee: prop.text, receiver: obj.text.slice(0, MAX_RECEIVER_LENGTH), isNew };
+  }
+  return null;
+}
+
+/** Extracts raw call/new references. Callees that are not a plain identifier or
+ *  member expression (e.g. foo()(), arr[0]()) are skipped. */
+export function extractReferences(rootNode: AstNode, symbols: ParsedSymbol[]): ParsedReference[] {
+  return collectReferences(rootNode, symbols, ['call_expression', 'new_expression'], resolveTsCall);
+}
+
+/** Call references for a regex-parsed language with a tree-sitter grammar spec. */
+export function extractLanguageReferences(
+  rootNode: AstNode,
+  symbols: ParsedSymbol[],
+  spec: TsLanguageSpec,
+): ParsedReference[] {
+  return collectReferences(rootNode, symbols, spec.callTypes, (node) => spec.resolveCall(node));
+}
+
+/** Sets each regex symbol's endLine from the definition node whose `name` child sits
+ *  on the symbol's start line with the same text. Unmatched symbols keep their range. */
+export function enrichSymbolRanges(rootNode: AstNode, symbols: ParsedSymbol[], spec: TsLanguageSpec): void {
+  if (symbols.length === 0) return;
+  const ends = new Map<string, number>();
+  for (const def of rootNode.descendantsOfType(spec.definitionTypes)) {
+    const name = def.childForFieldName('name');
+    if (!name) continue;
+    const k = `${name.startPosition.row + 1}\0${name.text}`;
+    const end = def.endPosition.row + 1;
+    if ((ends.get(k) ?? 0) < end) ends.set(k, end);
+  }
+  for (const sym of symbols) {
+    const end = ends.get(`${sym.startLine}\0${sym.name}`);
+    if (end !== undefined && end >= sym.startLine) sym.endLine = end;
+  }
 }
 
 /** Reference extraction must never discard a file's symbols/imports: on failure
@@ -620,44 +676,59 @@ function parseSource(parser: TsParser, source: string): { rootNode: AstNode } {
   return parser.parse((index) => (index < source.length ? source.slice(index, index + TS_MAX_CHUNK) : null));
 }
 
+type RegexParser = (content: string) => { symbols: ParsedSymbol[]; imports: ParsedImport[] };
+
+/** Regex parsers for symbols/imports; their languages also have a tree-sitter spec
+ *  (src/indexer/ts-languages.ts) for ranges + call references. */
+const REGEX_PARSERS: Record<string, RegexParser> = {
+  java: parseJava,
+  python: parsePython,
+  php: parsePhp,
+  ruby: parseRuby,
+  csharp: parseCsharp,
+  go: parseGo,
+  rust: parseRust,
+};
+
+/** Enriches regex symbols with tree-sitter end lines (in place) and returns the call
+ *  references. Missing grammar or any tree-sitter failure → symbols untouched, []. */
+function enrichWithTreeSitter(filePath: string, language: string, content: string, symbols: ParsedSymbol[]): ParsedReference[] {
+  const spec = getTsLanguageSpec(language);
+  if (!spec) return [];
+  const grammar = loadTsGrammar(language);
+  if (!grammar) return [];
+  const saved = symbols.map((s) => s.endLine);
+  try {
+    const Parser = _require('tree-sitter') as { new(): TsParser };
+    const parser = new Parser();
+    parser.setLanguage(grammar);
+    const root = parseSource(parser, content).rootNode as AstNode;
+    enrichSymbolRanges(root, symbols, spec);
+    return extractLanguageReferences(root, symbols, spec);
+  } catch (err) {
+    symbols.forEach((s, i) => { s.endLine = saved[i]; });
+    process.stderr.write(`[pindex] tree-sitter enrichment failed for ${filePath}: ${err}\n`);
+    return [];
+  }
+}
+
 /** Parses a source file using tree-sitter and extracts symbols + imports.
  *  Falls back gracefully if tree-sitter fails. */
 export function parseFile(filePath: string, content: string): ParsedFile {
   const language = detectLanguage(filePath);
   const rawTokenEstimate = estimateTokens(content);
 
-  // Route non-TS languages to regex-based parsers (no tree-sitter needed)
-  if (language === 'java') {
-    const { symbols, imports } = parseJava(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
+  // Non-TS languages: regex parsers for symbols/imports. Kotlin has no compatible
+  // grammar; the others are enriched by tree-sitter when their grammar loads.
   if (language === 'kotlin') {
     const { symbols, imports } = parseKotlin(content);
     return { language, symbols, imports, references: [], rawTokenEstimate };
   }
-  if (language === 'python') {
-    const { symbols, imports } = parsePython(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
-  if (language === 'php') {
-    const { symbols, imports } = parsePhp(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
-  if (language === 'ruby') {
-    const { symbols, imports } = parseRuby(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
-  if (language === 'csharp') {
-    const { symbols, imports } = parseCsharp(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
-  if (language === 'go') {
-    const { symbols, imports } = parseGo(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
-  }
-  if (language === 'rust') {
-    const { symbols, imports } = parseRust(content);
-    return { language, symbols, imports, references: [], rawTokenEstimate };
+  const regexParser = REGEX_PARSERS[language];
+  if (regexParser) {
+    const { symbols, imports } = regexParser(content);
+    const references = enrichWithTreeSitter(filePath, language, content, symbols);
+    return { language, symbols, imports, references, rawTokenEstimate };
   }
 
   try {

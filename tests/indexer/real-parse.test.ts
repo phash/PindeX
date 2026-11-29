@@ -175,8 +175,14 @@ describe('extractReferences — real tree-sitter', () => {
     expect(references.map((r) => [r.callee, r.caller])).toEqual([['b', 'a']]);
   });
 
-  it('returns empty references for regex-parsed languages', () => {
-    expect(parseFile('x.py', 'def a():\n    b()\n').references).toEqual([]);
+  it('returns empty references for regex-only languages (Kotlin)', () => {
+    expect(parseFile('x.kt', 'fun a() {\n    b()\n}\n').references).toEqual([]);
+  });
+
+  it('extracts references for regex languages with a tree-sitter grammar (Python)', () => {
+    const { symbols, references } = parseFile('x.py', 'def a():\n    b()\n');
+    expect(symbols[0]).toMatchObject({ name: 'a', startLine: 1, endLine: 2 });
+    expect(references.map((r) => [r.callee, r.caller])).toEqual([['b', 'a']]);
   });
 
   it('survives structuredClone (worker postMessage path)', () => {
