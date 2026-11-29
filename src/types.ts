@@ -309,6 +309,37 @@ export type GetCallPathOutput =
   | { error: 'ambiguous'; side: 'from' | 'to'; candidates: Array<{ file: string; line: number; kind: string }> }
   | { error: 'not_found'; side: 'from' | 'to' };
 
+export interface GetAffectedInput {
+  /** Changed files (project-relative); when omitted, the git diff against `base` is used. */
+  files?: string[];
+  /** Git ref to diff the working tree against (default 'HEAD'). */
+  base?: string;
+  /** Default 3, max 8. */
+  max_depth?: number;
+  /** Default 100, max 500. */
+  limit?: number;
+}
+
+export interface ChangedSymbol {
+  symbol: string;
+  kind: string;
+  file: string;
+  line: number;
+}
+
+export interface AffectedSymbol extends ChangedSymbol {
+  depth: number;
+  /** Callee through which this caller reaches the change. */
+  via: string;
+  /** INFERRED if any edge on the path is INFERRED. */
+  confidence: 'EXTRACTED' | 'INFERRED';
+}
+
+export type GetAffectedOutput =
+  | { changed: ChangedSymbol[]; affected: AffectedSymbol[]; affected_files: string[]; truncated: boolean }
+  | { error: 'invalid_base' }
+  | { error: 'git_failed'; message: string };
+
 export interface GetDependenciesInput {
   target: string;
   direction?: 'imports' | 'imported_by' | 'both';

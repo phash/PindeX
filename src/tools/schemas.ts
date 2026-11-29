@@ -59,6 +59,13 @@ export const GetCallPathSchema = z.object({
   max_depth: z.number().int().min(1).max(12).optional(),
 });
 
+export const GetAffectedSchema = z.object({
+  files: z.array(z.string().min(1)).max(500).optional(),
+  base: z.string().min(1).max(200).optional(),
+  max_depth: z.number().int().min(1).max(8).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+});
+
 export const GetDependenciesSchema = z.object({
   target: z.string().min(1),
   direction: z.enum(['imports', 'imported_by', 'both']).optional(),
@@ -118,6 +125,7 @@ export const TOOL_SCHEMAS: Record<string, z.ZodSchema> = {
   get_file_summary: GetFileSummarySchema,
   find_usages: FindUsagesSchema,
   get_call_path: GetCallPathSchema,
+  get_affected: GetAffectedSchema,
   get_dependencies: GetDependenciesSchema,
   get_project_overview: GetProjectOverviewSchema,
   reindex: ReindexSchema,
