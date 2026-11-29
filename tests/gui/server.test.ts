@@ -10,6 +10,7 @@ import {
   insertTestSymbol,
   insertTestSession,
   insertTestTokenLog,
+  insertTestDependency,
 } from '../helpers/fixtures.js';
 
 // ─── Setup: create a real temp DB file for the gui app to read ────────────
@@ -417,5 +418,102 @@ describe('startGuiServer (TST-05)', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+// ─── GET /api/projects/:hash/graph ─────────────────────────────────────────
+
+describe('GET /api/projects/:hash/graph', () => {
+  const graphTmp = join(
+    tmpdir(),
+    `pindex-gui-graph-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const graphProjectPath = join(graphTmp, 'graph-project');
+  const graphDbPath = join(graphProjectPath, '.pindex', 'index.db');
+  const graphHash = 'graph001';
+  const emptyProjectPath = join(graphTmp, 'empty-project');
+  const emptyDbPath = join(emptyProjectPath, '.pindex', 'index.db');
+  const emptyHash = 'empty001';
+
+  beforeAll(() => {
+    mkdirSync(join(graphProjectPath, '.pindex'), { recursive: true });
+    const db = new Database(graphDbPath);
+    runMigrations(db);
+    // Hub imported by 30 files -> 31 connected nodes.
+    const hub = insertTestFile(db, { path: 'src/hub.ts' });
+    for (let i = 0; i < 30; i++) {
+      const f = insertTestFile(db, { path: `src/m/f${String(i).padStart(2, '0')}.ts` });
+      insertTestDependency(db, f, hub);
+    }
+    db.close();
+
+    mkdirSync(join(emptyProjectPath, '.pindex'), { recursive: true });
+    const edb = new Database(emptyDbPath);
+    runMigrations(edb);
+    insertTestFile(edb, { path: 'src/alone.ts' });
+    edb.close();
+  });
+
+  afterAll(() => {
+    rmSync(graphTmp, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    resetMockState();
+    mockRegistryList = () => [
+      { ...defaultRegistryEntry, path: graphProjectPath, hash: graphHash, name: 'graph-project' },
+      { ...defaultRegistryEntry, path: emptyProjectPath, hash: emptyHash, name: 'empty-project' },
+    ];
+    mockPathResolver = (p) =>
+      p === graphProjectPath ? graphDbPath : p === emptyProjectPath ? emptyDbPath : defaultPathResolver(p);
+  });
+
+  afterEach(resetMockState);
+
+  it('returns 404 for an unknown hash', async () => {
+    const res = await request(createGuiApp()).get('/api/projects/nope/graph');
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe('project not found');
+  });
+
+  it('returns an empty graph when the project has no edges or no DB', async () => {
+    const res = await request(createGuiApp()).get(`/api/projects/${emptyHash}/graph`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ nodes: [], links: [], communities: [] });
+
+    mockPathResolver = () => join(graphTmp, 'missing', 'index.db');
+    const missing = await request(createGuiApp()).get(`/api/projects/${graphHash}/graph`);
+    expect(missing.status).toBe(200);
+    expect(missing.body).toMatchObject({ nodes: [], links: [], communities: [] });
+  });
+
+  it('returns nodes, links and communities with the expected shape', async () => {
+    const res = await request(createGuiApp()).get(`/api/projects/${graphHash}/graph`);
+    expect(res.status).toBe(200);
+    expect(res.body.nodes).toHaveLength(31);
+    expect(res.body.nodes[0]).toEqual({
+      id: 'src/hub.ts', community: expect.any(Number), degree: 30, language: 'typescript',
+    });
+    expect(res.body.links).toHaveLength(30);
+    expect(res.body.links[0]).toEqual({ source: 'src/hub.ts', target: 'src/m/f00.ts', weight: 1 });
+    expect(res.body.communities.length).toBeGreaterThan(0);
+    expect(res.body.truncated).toBe(false);
+    expect(res.body.totalNodes).toBe(31);
+  });
+
+  it('clamps ?max= to 20..400 and flags truncation', async () => {
+    const app = createGuiApp();
+    const low = await request(app).get(`/api/projects/${graphHash}/graph?max=5`);
+    expect(low.body.nodes).toHaveLength(20);
+    expect(low.body.truncated).toBe(true);
+    expect(low.body.totalNodes).toBe(31);
+    expect(low.body.links).toHaveLength(19);
+
+    const high = await request(app).get(`/api/projects/${graphHash}/graph?max=99999`);
+    expect(high.body.nodes).toHaveLength(31);
+    expect(high.body.truncated).toBe(false);
+
+    const junk = await request(app).get(`/api/projects/${graphHash}/graph?max=abc`);
+    expect(junk.body.nodes).toHaveLength(31);
   });
 });
