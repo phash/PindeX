@@ -34,8 +34,11 @@ describe('tree-sitter enrichment for regex-parsed languages', () => {
     ].join('\n'));
     expect(endLineOf(p, 'Foo')).toBe(3);
     expect(endLineOf(p, 'helper')).toBe(7);
+    // method missed by the regex parser is added from the AST
+    expect(p.symbols.find((s) => s.name === 'bar')).toMatchObject({ kind: 'method', startLine: 2, endLine: 3 });
+    expect(p.symbols.map((s) => s.startLine)).toEqual([1, 2, 5]);
     expect(refs(p)).toEqual(expect.arrayContaining([
-      'call:self.baz@Foo', 'call:.Foo@helper', 'call:os.path.join@helper',
+      'call:self.baz@bar', 'call:.Foo@helper', 'call:os.path.join@helper',
     ]));
   });
 
@@ -147,6 +150,64 @@ describe('tree-sitter enrichment for regex-parsed languages', () => {
     ]));
   });
 
+  it('python: async methods, nested classes, no duplicates', () => {
+    const p = parseFile('b.py', [
+      'class Outer:',                 // 1
+      '    class Inner:',             // 2
+      '        def deep(self):',      // 3
+      '            pass',             // 4
+      '    async def run(self):',     // 5
+      '        await self.go()',      // 6
+      '',
+    ].join('\n'));
+    expect(p.symbols.map((s) => `${s.kind}:${s.name}:${s.startLine}-${s.endLine}`)).toEqual([
+      'class:Outer:1-6', 'class:Inner:2-4', 'method:deep:3-4', 'method:run:5-6',
+    ]);
+    expect(p.symbols.find((s) => s.name === 'run')?.isAsync).toBe(true);
+    expect(refs(p)).toContain('call:self.go@run');
+  });
+
+  it('rust: fn in impl/trait becomes a method with range and caller', () => {
+    const p = parseFile('b.rs', [
+      'struct S;',                    // 1
+      'impl S {',                     // 2
+      '    pub async fn load(&self) {', // 3
+      '        self.parse();',        // 4
+      '    }',                        // 5
+      '    fn parse(&self) {',        // 6
+      '        helper();',            // 7
+      '    }',                        // 8
+      '}',                            // 9
+      'fn helper() {}',               // 10
+    ].join('\n'));
+    expect(p.symbols.find((s) => s.name === 'load')).toMatchObject({ kind: 'method', startLine: 3, endLine: 5, isAsync: true });
+    expect(p.symbols.find((s) => s.name === 'parse')).toMatchObject({ kind: 'method', startLine: 6, endLine: 8 });
+    expect(p.symbols.find((s) => s.name === 'helper')).toMatchObject({ kind: 'function', startLine: 10 });
+    expect(p.symbols.filter((s) => s.name === 'helper')).toHaveLength(1);
+    expect(refs(p)).toEqual(expect.arrayContaining(['call:self.parse@load', 'call:.helper@parse']));
+  });
+
+  it('java: new with generics + anonymous class body → base type name', () => {
+    const body = Array.from({ length: 400 }, (_, i) => `    int f${i} = ${i};`).join('\n');
+    const p = parseFile('N.java', [
+      'class N {',
+      '  void m() {',
+      '    Foo<Bar> x = new Foo<Bar>() {',
+      body,
+      '    };',
+      '    Object y = new a.b.Baz<T>();',
+      '  }',
+      '}',
+    ].join('\n'));
+    const news = p.references.filter((r) => r.kind === 'new').map((r) => r.callee);
+    expect(news).toEqual(['Foo', 'Baz']);
+  });
+
+  it('csharp: new with qualified/generic types', () => {
+    const p = parseFile('N.cs', 'class N { void M() { new A.B.C(); new X.Y<Z>(); } }');
+    expect(p.references.filter((r) => r.kind === 'new').map((r) => r.callee)).toEqual(['C', 'Y']);
+  });
+
   it('kotlin stays regex-only (no references)', () => {
     expect(parseFile('a.kt', 'fun a() {\n  b()\n}\n').references).toEqual([]);
   });
@@ -179,6 +240,32 @@ describe('call graph end-to-end for Python', () => {
     expect(usages).toEqual(expect.arrayContaining([
       expect.objectContaining({ file: 'app.py', line: 4, caller: 'handle' }),
     ]));
+    db.close();
+  });
+
+  it('find_usages on a Python method (self call + call from another function)', async () => {
+    root = mkdtempSync(join(tmpdir(), 'pindex-ts-langs-'));
+    writeFileSync(join(root, 'repo.py'), [
+      'class Repo:',                  // 1
+      '    def persist(self, x):',    // 2
+      '        return x',             // 3
+      '    def update(self, x):',     // 4
+      '        return self.persist(x)', // 5
+      '',
+      'def main():',                  // 7
+      '    r = Repo()',               // 8
+      '    r.persist(1)',             // 9
+      '',
+    ].join('\n'));
+
+    const db = new Database(':memory:');
+    runMigrations(db);
+    await new Indexer({ db, projectRoot: root, languages: ['python'], lspEnabled: false }).indexAll();
+
+    const result = findUsages(RepoSet.fromServerConfig(db, 'p', [], root), { symbol: 'persist' });
+    expect(Array.isArray(result)).toBe(true);
+    const usages = (result as Array<{ line: number; caller: string | null }>).map((u) => `${u.line}:${u.caller}`);
+    expect(usages).toEqual(expect.arrayContaining(['5:update', '9:main']));
     db.close();
   });
 });

@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import type { AstNode } from '../types.js';
+import type { AstNode, SymbolKind } from '../types.js';
 
 // Same CJS loader pattern as parser.ts (shares the module cache with vi.mock()).
 const _require = createRequire(import.meta.url);
@@ -25,6 +25,14 @@ export interface TsLanguageSpec {
   exportKey?: string;
   /** Definition node types whose `name` field matches a regex symbol (→ endLine). */
   definitionTypes: string[];
+  /** Kind for a definition node the regex missed (added as a new symbol); null = never add. */
+  symbolKinds: Record<string, SymbolKind | null>;
+  /** Scopes whose direct definitions of a `methodTypes` node become kind 'method'. */
+  memberContainers: string[];
+  /** Definition node types that are methods when directly inside a member container. */
+  methodTypes: string[];
+  /** True when a function definition node is declared async. */
+  isAsync?(node: AstNode): boolean;
   /** Call/instantiation node types handed to `resolveCall`. */
   callTypes: string[];
   /** Maps one call node to a call site; null skips it (dynamic or unsupported callee). */
@@ -47,11 +55,34 @@ function bare(node: AstNode): CallSite {
   return { callee: node.text, receiver: null, isNew: false };
 }
 
-/** Last identifier of a (possibly qualified/generic) type: `a.b.Foo<T>` → `Foo`. */
-function typeName(node: AstNode | null): string | null {
-  if (!node) return null;
-  const m = /([A-Za-z_$][\w$]*)\s*(?:<[^]*)?$/.exec(node.text.replace(/\s*\{[^]*$/, '').trim());
-  return m ? m[1] : null;
+const TYPE_LEAVES = new Set(['identifier', 'type_identifier', 'constant', 'name']);
+const MAX_TYPE_DEPTH = 8;
+
+/** Base name of a (possibly qualified/generic) type node, from the AST only:
+ *  `a.b.Foo<T>` → `Foo`, `A::B` → `B`. No regex on node text (it can hold a whole
+ *  anonymous class body). */
+function typeName(node: AstNode | null, depth = 0): string | null {
+  if (!node || depth > MAX_TYPE_DEPTH) return null;
+  if (TYPE_LEAVES.has(node.type)) return node.text;
+  switch (node.type) {
+    case 'generic_type':   // java: (generic_type base type_arguments)
+    case 'generic_name':   // c#: (generic_name identifier type_argument_list)
+      return typeName(node.namedChildren[0] ?? null, depth + 1);
+    case 'scoped_type_identifier': { // java: a.b.Foo → last segment
+      const kids = node.namedChildren;
+      return typeName(kids[kids.length - 1] ?? null, depth + 1);
+    }
+    default: {
+      // c# qualified_name / ruby scope_resolution / php qualified_name: `name` field or last child
+      const named = node.childForFieldName('name');
+      if (named) return typeName(named, depth + 1);
+      if (node.type === 'qualified_name') {
+        const kids = node.namedChildren;
+        return typeName(kids[kids.length - 1] ?? null, depth + 1);
+      }
+      return null;
+    }
+  }
 }
 
 function newOf(node: AstNode | null): CallSite | null {
@@ -62,6 +93,10 @@ function newOf(node: AstNode | null): CallSite | null {
 const python: TsLanguageSpec = {
   module: 'tree-sitter-python',
   definitionTypes: ['function_definition', 'class_definition'],
+  symbolKinds: { function_definition: 'function', class_definition: 'class' },
+  memberContainers: ['class_definition'],
+  methodTypes: ['function_definition'],
+  isAsync: (node) => node.children.some((c) => c.type === 'async'),
   callTypes: ['call'],
   resolveCall(node) {
     const fn = node.childForFieldName('function');
@@ -75,6 +110,9 @@ const python: TsLanguageSpec = {
 const go: TsLanguageSpec = {
   module: 'tree-sitter-go',
   definitionTypes: ['type_spec', 'function_declaration', 'method_declaration'],
+  symbolKinds: { type_spec: 'class', function_declaration: 'function', method_declaration: 'function' },
+  memberContainers: [],
+  methodTypes: [],
   callTypes: ['call_expression'],
   resolveCall(node) {
     const fn = node.childForFieldName('function');
@@ -91,6 +129,13 @@ const java: TsLanguageSpec = {
     'class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration',
     'method_declaration', 'constructor_declaration',
   ],
+  // constructors share the class name → adding them would make every `new X` ambiguous
+  symbolKinds: {
+    class_declaration: 'class', interface_declaration: 'class', enum_declaration: 'class',
+    record_declaration: 'class', method_declaration: 'method', constructor_declaration: null,
+  },
+  memberContainers: [],
+  methodTypes: [],
   callTypes: ['method_invocation', 'object_creation_expression'],
   resolveCall(node) {
     if (node.type === 'object_creation_expression') return newOf(node.childForFieldName('type'));
@@ -106,6 +151,13 @@ const rust: TsLanguageSpec = {
     'function_item', 'struct_item', 'enum_item', 'trait_item', 'union_item',
     'type_item', 'const_item', 'static_item',
   ],
+  symbolKinds: {
+    function_item: 'function', struct_item: 'class', enum_item: 'class', trait_item: 'class',
+    union_item: 'class', type_item: 'variable', const_item: 'variable', static_item: 'variable',
+  },
+  memberContainers: ['impl_item', 'trait_item'],
+  methodTypes: ['function_item'],
+  isAsync: (node) => node.children.some((c) => c.type === 'function_modifiers' && /\basync\b/.test(c.text)),
   callTypes: ['call_expression'],
   resolveCall(node) {
     let fn = node.childForFieldName('function');
@@ -129,6 +181,13 @@ const csharp: TsLanguageSpec = {
     'class_declaration', 'interface_declaration', 'struct_declaration', 'enum_declaration',
     'record_declaration', 'method_declaration', 'constructor_declaration',
   ],
+  symbolKinds: {
+    class_declaration: 'class', interface_declaration: 'class', struct_declaration: 'class',
+    enum_declaration: 'class', record_declaration: 'class', method_declaration: 'method',
+    constructor_declaration: null,
+  },
+  memberContainers: [],
+  methodTypes: [],
   callTypes: ['invocation_expression', 'object_creation_expression'],
   resolveCall(node) {
     if (node.type === 'object_creation_expression') return newOf(node.childForFieldName('type'));
@@ -150,6 +209,9 @@ const csharp: TsLanguageSpec = {
 const ruby: TsLanguageSpec = {
   module: 'tree-sitter-ruby',
   definitionTypes: ['method', 'singleton_method', 'class', 'module'],
+  symbolKinds: { method: 'method', singleton_method: 'method', class: 'class', module: 'class' },
+  memberContainers: [],
+  methodTypes: [],
   callTypes: ['call'],
   resolveCall(node) {
     const method = node.childForFieldName('method');
@@ -177,6 +239,12 @@ const php: TsLanguageSpec = {
     'class_declaration', 'interface_declaration', 'trait_declaration', 'enum_declaration',
     'function_definition', 'method_declaration',
   ],
+  symbolKinds: {
+    class_declaration: 'class', interface_declaration: 'class', trait_declaration: 'class',
+    enum_declaration: 'class', function_definition: 'function', method_declaration: 'method',
+  },
+  memberContainers: [],
+  methodTypes: [],
   callTypes: ['function_call_expression', 'member_call_expression', 'scoped_call_expression', 'object_creation_expression'],
   resolveCall(node) {
     switch (node.type) {
@@ -196,8 +264,8 @@ const php: TsLanguageSpec = {
       }
       case 'object_creation_expression': {
         // no field names here: the class is the first named child (anonymous classes are skipped)
-        const callee = phpName(node.namedChildren[0] ?? null);
-        return callee ? { callee, receiver: null, isNew: true } : null;
+        const cls = node.namedChildren[0] ?? null;
+        return cls && (cls.type === 'name' || cls.type === 'qualified_name') ? newOf(cls) : null;
       }
       default:
         return null;

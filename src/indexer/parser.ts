@@ -630,22 +630,74 @@ export function extractLanguageReferences(
   return collectReferences(rootNode, symbols, spec.callTypes, (node) => spec.resolveCall(node));
 }
 
-/** Sets each regex symbol's endLine from the definition node whose `name` child sits
- *  on the symbol's start line with the same text. Unmatched symbols keep their range. */
-export function enrichSymbolRanges(rootNode: AstNode, symbols: ParsedSymbol[], spec: TsLanguageSpec): void {
-  if (symbols.length === 0) return;
-  const ends = new Map<string, number>();
-  for (const def of rootNode.descendantsOfType(spec.definitionTypes)) {
-    const name = def.childForFieldName('name');
-    if (!name) continue;
-    const k = `${name.startPosition.row + 1}\0${name.text}`;
-    const end = def.endPosition.row + 1;
-    if ((ends.get(k) ?? 0) < end) ends.set(k, end);
-  }
+function posBefore(a: { row: number; column: number }, b: { row: number; column: number }): boolean {
+  return a.row < b.row || (a.row === b.row && a.column <= b.column);
+}
+
+/**
+ * Merges tree-sitter definitions into regex symbols (returns a new array, input untouched):
+ * a regex symbol whose name matches a definition's `name` child on the same line gets the
+ * definition's end line; definitions no regex symbol matched (e.g. Python methods, Rust
+ * fns in `impl`) are added — as 'method' when directly inside a member container.
+ * Result is ordered by start line.
+ */
+export function enrichSymbols(
+  rootNode: AstNode,
+  regexSymbols: ParsedSymbol[],
+  spec: TsLanguageSpec,
+  content: string,
+): ParsedSymbol[] {
+  const symbols = regexSymbols.map((s) => ({ ...s }));
+  const byKey = new Map<string, ParsedSymbol[]>();
   for (const sym of symbols) {
-    const end = ends.get(`${sym.startLine}\0${sym.name}`);
-    if (end !== undefined && end >= sym.startLine) sym.endLine = end;
+    const k = `${sym.startLine}\0${sym.name}`;
+    const list = byKey.get(k);
+    if (list) list.push(sym); else byKey.set(k, [sym]);
   }
+
+  const defTypes = new Set(spec.definitionTypes);
+  const containers = new Set(spec.memberContainers);
+  const methodTypes = new Set(spec.methodTypes);
+  const lines = content.split('\n');
+  const added = new Set<string>();
+  // Pre-order (document order) walk with a scope stack → innermost enclosing scope in O(n).
+  const stack: AstNode[] = [];
+  const nodes = rootNode.descendantsOfType([...new Set([...spec.definitionTypes, ...spec.memberContainers])]);
+  for (const node of nodes) {
+    while (stack.length > 0 && posBefore(stack[stack.length - 1].endPosition, node.startPosition)) stack.pop();
+    const scope = stack[stack.length - 1] ?? null;
+    stack.push(node);
+    if (!defTypes.has(node.type)) continue;
+
+    const name = node.childForFieldName('name');
+    if (!name || !name.text) continue;
+    const startLine = name.startPosition.row + 1;
+    const endLine = node.endPosition.row + 1;
+    const k = `${startLine}\0${name.text}`;
+    const matched = byKey.get(k);
+    if (matched) {
+      for (const sym of matched) if (endLine > sym.endLine) sym.endLine = endLine;
+      continue;
+    }
+    if (added.has(k)) continue;
+    const baseKind = spec.symbolKinds[node.type];
+    if (!baseKind) continue;
+    const kind: SymbolKind =
+      methodTypes.has(node.type) && scope !== null && containers.has(scope.type) ? 'method' : baseKind;
+    added.add(k);
+    symbols.push({
+      name: name.text,
+      kind,
+      signature: (lines[startLine - 1] ?? '').trim().replace(/\s+/g, ' ').substring(0, 80),
+      startLine,
+      endLine,
+      isExported: true,
+      isAsync: spec.isAsync?.(node) ?? false,
+      hasTryCatch: false,
+    });
+  }
+  // stable sort: regex order is kept among symbols on the same line
+  return symbols.sort((x, y) => x.startLine - y.startLine);
 }
 
 /** Reference extraction must never discard a file's symbols/imports: on failure
@@ -690,25 +742,28 @@ const REGEX_PARSERS: Record<string, RegexParser> = {
   rust: parseRust,
 };
 
-/** Enriches regex symbols with tree-sitter end lines (in place) and returns the call
- *  references. Missing grammar or any tree-sitter failure → symbols untouched, []. */
-function enrichWithTreeSitter(filePath: string, language: string, content: string, symbols: ParsedSymbol[]): ParsedReference[] {
+/** Merges tree-sitter definitions into the regex symbols and extracts call references.
+ *  Missing grammar or any tree-sitter failure → regex symbols unchanged, no references. */
+function enrichWithTreeSitter(
+  filePath: string,
+  language: string,
+  content: string,
+  symbols: ParsedSymbol[],
+): { symbols: ParsedSymbol[]; references: ParsedReference[] } {
   const spec = getTsLanguageSpec(language);
-  if (!spec) return [];
-  const grammar = loadTsGrammar(language);
-  if (!grammar) return [];
-  const saved = symbols.map((s) => s.endLine);
+  const grammar = spec ? loadTsGrammar(language) : null;
+  if (!spec || !grammar) return { symbols, references: [] };
   try {
     const Parser = _require('tree-sitter') as { new(): TsParser };
     const parser = new Parser();
     parser.setLanguage(grammar);
     const root = parseSource(parser, content).rootNode as AstNode;
-    enrichSymbolRanges(root, symbols, spec);
-    return extractLanguageReferences(root, symbols, spec);
+    const merged = enrichSymbols(root, symbols, spec, content);
+    // references after merging: callers resolve to the innermost (method) symbol
+    return { symbols: merged, references: extractLanguageReferences(root, merged, spec) };
   } catch (err) {
-    symbols.forEach((s, i) => { s.endLine = saved[i]; });
     process.stderr.write(`[pindex] tree-sitter enrichment failed for ${filePath}: ${err}\n`);
-    return [];
+    return { symbols, references: [] };
   }
 }
 
@@ -726,9 +781,9 @@ export function parseFile(filePath: string, content: string): ParsedFile {
   }
   const regexParser = REGEX_PARSERS[language];
   if (regexParser) {
-    const { symbols, imports } = regexParser(content);
-    const references = enrichWithTreeSitter(filePath, language, content, symbols);
-    return { language, symbols, imports, references, rawTokenEstimate };
+    const regex = regexParser(content);
+    const { symbols, references } = enrichWithTreeSitter(filePath, language, content, regex.symbols);
+    return { language, symbols, imports: regex.imports, references, rawTokenEstimate };
   }
 
   try {
