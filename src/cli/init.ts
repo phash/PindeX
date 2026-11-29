@@ -240,27 +240,36 @@ function sessionStartEntry(): { hooks: { type: string; command: string }[] } {
 }
 
 /**
- * PreToolUse entry: on a whole-file Read, `cli/hook-main.js` injects a symbol outline.
+ * PreToolUse entry for Read, Bash and Grep: on a whole-file read (Read, or a single `cat`/`bat`/
+ * `less`/`more`/`nl` in Bash) `cli/hook-main.js` injects a symbol outline; on a search (Grep,
+ * Bash `grep`/`rg`/`git grep`) for an indexed identifier it points at the definitions.
  * Absolute node/script paths → settings.local.json. Hard 5 s timeout (seconds); the hook fails open.
  */
 function preToolUseEntry(): { matcher: string; hooks: { type: string; command: string; timeout: number }[] } {
   const { command, args } = nodeScriptCommand('cli/hook-main.js');
   return {
-    matcher: 'Read',
+    matcher: 'Read|Bash|Grep',
     hooks: [{ type: 'command', command: `"${command}" "${args[0]}"`, timeout: 5 }],
   };
 }
 
-/** True if `entries` hold exactly one pindex entry and it runs `expected`. */
-function hasCurrentCommand(entries: unknown[], expected: string): boolean {
-  const ours = entries.filter(isPindexEntry) as { hooks?: { command?: string }[] }[];
-  return ours.length === 1 && (ours[0].hooks ?? []).some((h) => h.command === expected);
+/**
+ * True if `entries` hold exactly one pindex entry, it runs `expected` and (when given) uses
+ * `matcher` — an entry with an older matcher (e.g. 'Read') counts as outdated and is replaced.
+ */
+function hasCurrentCommand(entries: unknown[], expected: string, matcher?: string): boolean {
+  const ours = entries.filter(isPindexEntry) as { matcher?: unknown; hooks?: { command?: string }[] }[];
+  return (
+    ours.length === 1 &&
+    (matcher === undefined || ours[0].matcher === matcher) &&
+    (ours[0].hooks ?? []).some((h) => h.command === expected)
+  );
 }
 
 /**
  * Installs the PindeX hooks:
- * - PreToolUse (outline on whole-file Read) and SessionStart (dashboard) both carry machine-specific
- *   absolute node/script paths → `.claude/settings.local.json`
+ * - PreToolUse (outline on whole-file reads, definition hints on searches) and SessionStart
+ *   (dashboard) both carry machine-specific absolute node/script paths → `.claude/settings.local.json`
  * Pindex entries left in the shared settings.json by older versions (the broken
  * CLAUDE_TOOL_INPUT_FILE_PATH PreToolUse, SessionStart) are removed — upgrade needs no --force.
  * Idempotent: skips when everything is already up to date, unless force=true.
@@ -280,7 +289,7 @@ export function injectClaudeSettings(
   const upToDate =
     !hookEntries(shared, 'PreToolUse').some(isPindexEntry) &&
     !hookEntries(shared, 'SessionStart').some(isPindexEntry) &&
-    hasCurrentCommand(hookEntries(local, 'PreToolUse'), preToolUseEntry().hooks[0].command) &&
+    hasCurrentCommand(hookEntries(local, 'PreToolUse'), preToolUseEntry().hooks[0].command, preToolUseEntry().matcher) &&
     hasCurrentCommand(hookEntries(local, 'SessionStart'), sessionStartEntry().hooks[0].command);
   if (upToDate && !force) return 'skipped';
 
