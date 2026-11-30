@@ -172,7 +172,7 @@ PINDEX_LSP=                                     # opt-in Pyright LSP for Python:
 # Trust: with PINDEX_LSP=true pyright reads the project's pyrightconfig.json and may run the configured
 # Python interpreter — enable only for trusted repos. Pyright is spawned with cwd=os.tmpdir().
 PINDEX_HOOK_STRICT=1                            # PreToolUse hook: deny the first whole-file Read per session (outline as reason) instead of advising
-PINDEX_SESSION_MAP=                             # 'false' disables the SessionStart project map (default on, ≥40 files)
+PINDEX_SESSION_MAP=                             # 'false'/'0'/'off'/'no' (case-insensitive) disables the SessionStart project map (default on, ≥40 files)
 FEDERATION_REPOS=/path/a:/path/b               # OS path delimiter (":" posix, ";" Windows) or a JSON array
 # Federation CLI: configure via 'pindex federate add/remove/list' (preferred over editing FEDERATION_REPOS by hand).
 # 9 read-only tools (search_symbols, find_usages, get_symbol, get_file_summary, get_context,
@@ -194,7 +194,7 @@ pindex
 
 The repo's `.mcp.json` is not tracked (it contains machine-specific absolute paths): run `pindex` in the repo to generate it. Re-running rewrites `PROJECT_ROOT`, `INDEX_PATH`, `MONITORING_PORT`, `FEDERATION_REPOS` and keeps only the allowlist `PRESERVED_ENV_KEYS` in `src/cli/init.ts` (`LANGUAGES`, `AUTO_REINDEX`, `GENERATE_SUMMARIES`, `SUMMARIZER_MODEL`, `MONITORING_AUTO_OPEN`, `EXPOSE_CORE_TOOLS_ONLY`, `OBSERVATION_RETENTION`, `PINDEX_PARSE_WORKERS`); every other key (e.g. `PINDEX_LSP`, `SUMMARIZER_BASE_URL`, `NODE_OPTIONS`) is dropped with a names-only warning — security: a repo may ship its own `.mcp.json`.
 
-Hooks: `PreToolUse` (matcher `Read|Bash|Grep`: Outline bei Ganzdatei-Read bzw. einzelnem `cat`/`bat`/`less`/`more`/`nl`; Definitionen-Hinweis bei Identifier-Suche per `Grep`/`grep`/`rg`/`git grep`) und `SessionStart` (Projekt-Map per `cli/hook-main.js session-start` als `additionalContext`, ≤6000 Zeichen, ab 40 Dateien, Quellen startup/clear/compact; danach `gui --no-open`; beide mit absoluten node/script-Pfaden) gehen in `.claude/settings.local.json`. Die Aktualitätsprüfung vergleicht Command UND Matcher → alte `Read`-Einträge werden beim nächsten `pindex` ersetzt.
+Hooks: `PreToolUse` (matcher `Read|Bash|Grep`: Outline bei Ganzdatei-Read bzw. einzelnem `cat`/`bat`/`less`/`more`/`nl`; Definitionen-Hinweis bei Identifier-Suche per `Grep`/`grep`/`rg`/`git grep`) und `SessionStart` (Projekt-Map per `cli/hook-main.js session-start` als `additionalContext`, ≤6000 Zeichen, ab 40 Dateien, Quellen startup/clear/compact; parallel dazu (nicht danach) `gui --no-open`; beide mit absoluten node/script-Pfaden) gehen in `.claude/settings.local.json`. `PINDEX_SESSION_MAP` und `PINDEX_HOOK_STRICT` liest der Hook aus der Prozess-Umgebung von Claude Code → in der Shell oder in `.claude/settings(.local).json` unter `env` setzen, NICHT in `.mcp.json`. Die Aktualitätsprüfung vergleicht Command UND Matcher → alte `Read`-Einträge werden beim nächsten `pindex` ersetzt.
 
 ## Goose Setup
 
