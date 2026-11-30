@@ -105,13 +105,16 @@ describe('runSessionStartHook', () => {
     mkdirSync(join(root, '.pindex'), { recursive: true });
     const db = new Database(join(root, '.pindex', 'index.db'));
     runMigrations(db);
-    for (let i = 0; i < n - 4; i++) insertTestFile(db, { path: `src/f${i}.ts` });
-    const lib = insertTestFile(db, { path: 'src/lib/util.ts' });
-    insertTestSymbol(db, { fileId: lib, name: 'util', kind: 'function', startLine: 1, endLine: 2 });
-    for (let i = 0; i < 3; i++) {
-      const f = insertTestFile(db, { path: `src/app/c${i}.ts` });
-      insertTestRef(db, f, 'util', 5);
-    }
+    // One transaction: ~50 autocommits (one fsync each) made this fixture time out on a loaded CI box.
+    db.transaction(() => {
+      for (let i = 0; i < n - 4; i++) insertTestFile(db, { path: `src/f${i}.ts` });
+      const lib = insertTestFile(db, { path: 'src/lib/util.ts' });
+      insertTestSymbol(db, { fileId: lib, name: 'util', kind: 'function', startLine: 1, endLine: 2 });
+      for (let i = 0; i < 3; i++) {
+        const f = insertTestFile(db, { path: `src/app/c${i}.ts` });
+        insertTestRef(db, f, 'util', 5);
+      }
+    })();
     db.close();
   }
   const run = (stdin: string, env: NodeJS.ProcessEnv = {}) => runSessionStartHook({ stdin, env });
