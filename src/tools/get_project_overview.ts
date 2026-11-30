@@ -63,7 +63,7 @@ function groupByDirectory(
     .slice(0, MAX_MODULE_GROUPS);
 }
 
-function buildSnapshot(
+export function buildSnapshot(
   db: Database.Database,
   name: string,
   sessionId: string,
