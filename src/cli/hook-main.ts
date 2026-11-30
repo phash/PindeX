@@ -22,16 +22,29 @@ export function mayHandle(stdin: string): boolean {
   }
 }
 
+/** Routes by argv: `session-start` → project-map hook, otherwise the PreToolUse hook. Never throws. */
+export async function dispatchHook(argv: string[], stdin: string, env: NodeJS.ProcessEnv): Promise<string> {
+  try {
+    if (argv[2] === 'session-start') {
+      const { runSessionStartHook } = await import('./project-map.js');
+      return runSessionStartHook({ stdin, env });
+    }
+    if (mayHandle(stdin)) {
+      const { runPreToolUseHook } = await import('./hook.js');
+      return runPreToolUseHook({ stdin, env });
+    }
+  } catch {
+    /* fail open */
+  }
+  return '';
+}
+
 async function main(): Promise<void> {
   let out = '';
   try {
     const chunks: Buffer[] = [];
     for await (const c of process.stdin) chunks.push(c as Buffer);
-    const stdin = Buffer.concat(chunks).toString('utf-8');
-    if (mayHandle(stdin)) {
-      const { runPreToolUseHook } = await import('./hook.js');
-      out = runPreToolUseHook({ stdin, env: process.env });
-    }
+    out = await dispatchHook(process.argv, Buffer.concat(chunks).toString('utf-8'), process.env);
   } catch {
     out = '';
   }
