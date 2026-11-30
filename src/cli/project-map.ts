@@ -1,6 +1,13 @@
+import { basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import type { ProjectOverviewSnapshot } from '../types.js';
+import type { HookIO } from './hook.js';
+import { findProjectRoot, getProjectIndexPath } from './project-detector.js';
+import { buildSnapshot } from '../tools/get_project_overview.js';
 
 export const MAP_MAX_CHARS = 6000;
+export const MAP_MIN_FILES = 40;
 
 const MAX_NAME = 80;
 const MAX_ENTRY_POINTS = 10;
@@ -64,4 +71,37 @@ export function formatProjectMap(s: ProjectOverviewSnapshot): string {
   }
   lines.push(HINT);
   return lines.join('\n');
+}
+
+const INJECT_SOURCES = new Set(['startup', 'clear', 'compact']);
+
+/**
+ * SessionStart hook: returns the hook JSON with a compact project map, or ''.
+ * Read-only, fails open on any error.
+ */
+export function runSessionStartHook(io: HookIO): string {
+  let db: Database.Database | null = null;
+  try {
+    if (io.env.PINDEX_SESSION_MAP === 'false') return '';
+    const input = JSON.parse(io.stdin) as { source?: unknown; cwd?: unknown };
+    const source = typeof input.source === 'string' ? input.source : 'startup';
+    if (!INJECT_SOURCES.has(source)) return '';
+    const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+    const root = findProjectRoot(cwd);
+    const dbPath = getProjectIndexPath(root);
+    if (!existsSync(dbPath)) return '';
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const row = db.prepare('SELECT COUNT(*) AS n FROM files').get() as { n: number };
+    if (row.n < MAP_MIN_FILES) return '';
+    const map = formatProjectMap(buildSnapshot(db, basename(root), '', root, 'full'));
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: map } });
+  } catch {
+    return '';
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
 }

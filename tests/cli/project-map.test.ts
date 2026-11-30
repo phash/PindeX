@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest';
-import { formatProjectMap, MAP_MAX_CHARS } from '../../src/cli/project-map.js';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { runMigrations } from '../../src/db/migrations.js';
+import { insertTestFile } from '../helpers/fixtures.js';
+import { formatProjectMap, MAP_MAX_CHARS, runSessionStartHook } from '../../src/cli/project-map.js';
 import type { ProjectOverviewSnapshot } from '../../src/types.js';
 
 function snap(over: Partial<ProjectOverviewSnapshot> = {}): ProjectOverviewSnapshot {
@@ -72,5 +78,72 @@ describe('formatProjectMap', () => {
     expect(out.length).toBeLessThanOrEqual(MAP_MAX_CHARS);
     const lines = out.split('\n');
     expect(lines[lines.length - 1].startsWith('Navigate with')).toBe(true);
+  });
+});
+
+describe('runSessionStartHook', () => {
+  let root: string;
+
+  function index(n: number): void {
+    mkdirSync(join(root, '.pindex'), { recursive: true });
+    const db = new Database(join(root, '.pindex', 'index.db'));
+    runMigrations(db);
+    for (let i = 0; i < n; i++) insertTestFile(db, { path: `src/f${i}.ts` });
+    db.close();
+  }
+  const run = (stdin: string, env: NodeJS.ProcessEnv = {}) => runSessionStartHook({ stdin, env });
+  const ev = (source?: string, cwd = root) => JSON.stringify({ ...(source ? { source } : {}), cwd });
+
+  beforeEach(() => {
+    root = join(tmpdir(), `pindex-map-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(join(root, 'src', 'deep'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{}');
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('injects map on startup', () => {
+    index(45);
+    const out = JSON.parse(run(ev('startup')));
+    expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(out.hookSpecificOutput.additionalContext.startsWith('[PindeX] Project map:')).toBe(true);
+  });
+
+  it('injects on clear and compact', () => {
+    index(45);
+    for (const s of ['clear', 'compact']) expect(run(ev(s))).not.toBe('');
+  });
+
+  it('skips resume', () => {
+    index(45);
+    expect(run(ev('resume'))).toBe('');
+  });
+
+  it('missing source counts as startup', () => {
+    index(45);
+    expect(run(ev())).not.toBe('');
+  });
+
+  it('skips below 40 files', () => {
+    index(39);
+    expect(run(ev('startup'))).toBe('');
+  });
+
+  it('respects PINDEX_SESSION_MAP=false', () => {
+    index(45);
+    expect(run(ev('startup'), { PINDEX_SESSION_MAP: 'false' })).toBe('');
+  });
+
+  it('no index -> empty and creates nothing', () => {
+    expect(run(ev('startup'))).toBe('');
+    expect(existsSync(join(root, '.pindex'))).toBe(false);
+  });
+
+  it('cwd in subdirectory resolves project root', () => {
+    index(45);
+    expect(run(ev('startup', join(root, 'src', 'deep')))).not.toBe('');
+  });
+
+  it('invalid stdin -> empty', () => {
+    expect(run('not json')).toBe('');
   });
 });
