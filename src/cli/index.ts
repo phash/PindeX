@@ -339,6 +339,11 @@ async function main(): Promise<void> {
           const chunks: Buffer[] = [];
           for await (const c of process.stdin) chunks.push(c as Buffer);
           out = runPreToolUseHook({ stdin: Buffer.concat(chunks).toString('utf-8'), env: process.env });
+        } else if (args[0] === 'session-start') {
+          const { runSessionStartHook } = await import('./project-map.js');
+          const chunks: Buffer[] = [];
+          for await (const c of process.stdin) chunks.push(c as Buffer);
+          out = runSessionStartHook({ stdin: Buffer.concat(chunks).toString('utf-8'), env: process.env });
         }
       } catch { out = ''; }
       process.stdout.write(out, () => process.exit(0));
@@ -413,6 +418,7 @@ async function main(): Promise<void> {
 
     migrate         Move all project indexes from ~/.pindex/projects/ to {project}/.pindex/
     hook pre-tool-use  Claude Code PreToolUse hook (reads hook JSON on stdin; installed by init)
+    hook session-start Claude Code SessionStart hook: injects the project map (installed by init)
 
     uninstall       Stop all daemons (data kept in ~/.pindex)
 

@@ -146,7 +146,7 @@ const SYSTEM_PROMPT_APPEND =
   'Use mcp__pindex__* tools whenever possible for codebase exploration. ' +
   'Prefer search_symbols, find_usages, get_dependencies, and get_file_summary over Read/Grep.';
 
-function runClaudeOnce({ prompt, model, mcpConfigPath, capabilities, dryRun, cwd: targetCwd }) {
+function runClaudeOnce({ prompt, model, mcpConfigPath, capabilities, dryRun, cwd: targetCwd, env: runEnv = BENCH_ENV }) {
   const args = [
     '-p',
     prompt,
@@ -171,7 +171,7 @@ function runClaudeOnce({ prompt, model, mcpConfigPath, capabilities, dryRun, cwd
     timeout: 5 * 60_000, // 5 minutes per call
     maxBuffer: 32 * 1024 * 1024,
     cwd: targetCwd,
-    env: BENCH_ENV,
+    env: runEnv,
   });
   if (result.status !== 0) {
     throw new Error(
@@ -285,6 +285,8 @@ function runOnePair({ codebase, task, taskIndex, root, dbPath, model, capabiliti
 
   for (const which of order) {
     const cfg = which === 'pindex' ? pindexCfg : baselineCfg;
+    // Baseline must not get the SessionStart project map injected by PindeX hooks.
+    const runEnv = which === 'pindex' ? BENCH_ENV : { ...BENCH_ENV, PINDEX_SESSION_MAP: 'false' };
     process.stderr.write(`[realism] ${codebase}/${task.id} (${which})...\n`);
 
     if (costSoFar.usd > opts.budget) {
@@ -303,6 +305,7 @@ function runOnePair({ codebase, task, taskIndex, root, dbPath, model, capabiliti
         capabilities,
         dryRun: opts.dryRun,
         cwd: root,
+        env: runEnv,
       });
     } catch (err) {
       process.stderr.write(`[realism] retry: ${String(err).slice(0, 200)}\n`);
@@ -314,6 +317,7 @@ function runOnePair({ codebase, task, taskIndex, root, dbPath, model, capabiliti
           capabilities,
           dryRun: opts.dryRun,
           cwd: root,
+          env: runEnv,
         });
       } catch (err2) {
         out[which] = { error: String(err2).slice(0, 500) };

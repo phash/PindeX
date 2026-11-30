@@ -231,11 +231,18 @@ function withPindexHook(settings: Settings, event: string, add: object | null): 
   return updated;
 }
 
-/** SessionStart entry: starts the dashboard in the background without opening a browser. */
-function sessionStartEntry(): { hooks: { type: string; command: string }[] } {
-  const { command, args } = nodeScriptCommand('cli/index.js');
+/**
+ * SessionStart entry: (1) `cli/hook-main.js session-start` injects the compact project map
+ * (10 s timeout, seconds), (2) the dashboard starts in the background without opening a browser.
+ */
+function sessionStartEntry(): { hooks: { type: string; command: string; timeout?: number }[] } {
+  const gui = nodeScriptCommand('cli/index.js');
+  const map = nodeScriptCommand('cli/hook-main.js');
   return {
-    hooks: [{ type: 'command', command: `"${command}" "${args[0]}" gui --no-open` }],
+    hooks: [
+      { type: 'command', command: `"${map.command}" "${map.args[0]}" session-start`, timeout: 10 },
+      { type: 'command', command: `"${gui.command}" "${gui.args[0]}" gui --no-open` },
+    ],
   };
 }
 
@@ -254,15 +261,16 @@ function preToolUseEntry(): { matcher: string; hooks: { type: string; command: s
 }
 
 /**
- * True if `entries` hold exactly one pindex entry, it runs `expected` and (when given) uses
+ * True if `entries` hold exactly one pindex entry, it runs all `expected` commands and (when given) uses
  * `matcher` — an entry with an older matcher (e.g. 'Read') counts as outdated and is replaced.
  */
-function hasCurrentCommand(entries: unknown[], expected: string, matcher?: string): boolean {
+function hasCurrentCommand(entries: unknown[], expected: string | string[], matcher?: string): boolean {
+  const wanted = Array.isArray(expected) ? expected : [expected];
   const ours = entries.filter(isPindexEntry) as { matcher?: unknown; hooks?: { command?: string }[] }[];
   return (
     ours.length === 1 &&
     (matcher === undefined || ours[0].matcher === matcher) &&
-    (ours[0].hooks ?? []).some((h) => h.command === expected)
+    wanted.every((w) => (ours[0].hooks ?? []).some((h) => h.command === w))
   );
 }
 
@@ -290,7 +298,7 @@ export function injectClaudeSettings(
     !hookEntries(shared, 'PreToolUse').some(isPindexEntry) &&
     !hookEntries(shared, 'SessionStart').some(isPindexEntry) &&
     hasCurrentCommand(hookEntries(local, 'PreToolUse'), preToolUseEntry().hooks[0].command, preToolUseEntry().matcher) &&
-    hasCurrentCommand(hookEntries(local, 'SessionStart'), sessionStartEntry().hooks[0].command);
+    hasCurrentCommand(hookEntries(local, 'SessionStart'), sessionStartEntry().hooks.map((h) => h.command));
   if (upToDate && !force) return 'skipped';
 
   if (!existsSync(claudeDir)) mkdirSync(claudeDir, { recursive: true });

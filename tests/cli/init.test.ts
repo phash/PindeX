@@ -478,7 +478,10 @@ describe('injectClaudeSettings', () => {
       JSON.stringify({
         hooks: {
           PreToolUse: [{ _pindex: 'pindex-hook', matcher: 'Read|Bash|Grep', hooks: [{ type: 'command', command: `"${command}" "${hookMainPath()}"`, timeout: 5 }] }],
-          SessionStart: [{ _pindex: 'pindex-hook', hooks: [{ type: 'command', command: `"${command}" "${args[0]}" gui --no-open` }] }],
+          SessionStart: [{ _pindex: 'pindex-hook', hooks: [
+            { type: 'command', command: `"${command}" "${hookMainPath()}" session-start`, timeout: 10 },
+            { type: 'command', command: `"${command}" "${args[0]}" gui --no-open` },
+          ] }],
         },
       }),
       'utf-8',
@@ -486,6 +489,34 @@ describe('injectClaudeSettings', () => {
 
     const result = injectClaudeSettings(tempDir);
     expect(result).toBe('skipped');
+  });
+
+  it('SessionStart entry has map command first and gui second', () => {
+    injectClaudeSettings(tempDir);
+    const local = JSON.parse(readFileSync(join(tempDir, '.claude', 'settings.local.json'), 'utf-8'));
+    const hooks = local.hooks.SessionStart[0].hooks;
+    const { command, args } = nodeScriptCommand('cli/index.js');
+    expect(hooks).toHaveLength(2);
+    expect(hooks[0]).toEqual({ type: 'command', command: `"${command}" "${hookMainPath()}" session-start`, timeout: 10 });
+    expect(hooks[1].command).toBe(`"${command}" "${args[0]}" gui --no-open`);
+  });
+
+  it('upgrades an entry that only has gui --no-open without --force, keeping user entries', () => {
+    const claudeDir = join(tempDir, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
+    const { command, args } = nodeScriptCommand('cli/index.js');
+    const mine = { hooks: [{ type: 'command', command: 'echo mine' }] };
+    injectClaudeSettings(tempDir);
+    const lp = join(claudeDir, 'settings.local.json');
+    const local = JSON.parse(readFileSync(lp, 'utf-8'));
+    local.hooks.SessionStart = [mine, { _pindex: 'pindex-hook', hooks: [{ type: 'command', command: `"${command}" "${args[0]}" gui --no-open` }] }];
+    writeFileSync(lp, JSON.stringify(local), 'utf-8');
+    expect(injectClaudeSettings(tempDir)).toBe('added');
+    const next = JSON.parse(readFileSync(lp, 'utf-8'));
+    expect(next.hooks.SessionStart).toHaveLength(2);
+    expect(next.hooks.SessionStart[0]).toEqual(mine);
+    expect(next.hooks.SessionStart[1].hooks).toHaveLength(2);
+    expect(injectClaudeSettings(tempDir)).toBe('skipped');
   });
 
   it('auto-upgrades the broken CLAUDE_TOOL_INPUT_FILE_PATH hook without --force', () => {
@@ -560,7 +591,7 @@ describe('injectClaudeSettings', () => {
   it('SessionStart hook is quiet (--no-open) with absolute node + script', () => {
     injectClaudeSettings(tempDir);
     const config = JSON.parse(readFileSync(join(tempDir, '.claude', 'settings.local.json'), 'utf-8'));
-    const cmd: string = config.hooks.SessionStart[0].hooks[0].command;
+    const cmd: string = config.hooks.SessionStart[0].hooks[1].command;
     expect(cmd).toContain('--no-open');
     expect(cmd).toContain(` gui --no-open`);
     const { command, args } = nodeScriptCommand('cli/index.js');
@@ -590,7 +621,7 @@ describe('injectClaudeSettings', () => {
     expect(sharedCmds).toEqual(['echo mine']);
     // ours moved to settings.local.json in its current (absolute, --no-open) form
     const local = JSON.parse(readFileSync(join(claudeDir, 'settings.local.json'), 'utf-8'));
-    const localCmds = local.hooks.SessionStart.map((e: any) => e.hooks[0].command);
+    const localCmds = local.hooks.SessionStart.map((e: any) => e.hooks[1].command);
     expect(localCmds).toHaveLength(1);
     expect(localCmds[0]).toContain('--no-open');
     // second run is a no-op
@@ -616,7 +647,7 @@ describe('injectClaudeSettings', () => {
     const config = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf-8'));
     expect(config.hooks).toBeUndefined();
     const local = JSON.parse(readFileSync(join(claudeDir, 'settings.local.json'), 'utf-8'));
-    expect(local.hooks.SessionStart[0].hooks[0].command).toBe(abs);
+    expect(local.hooks.SessionStart[0].hooks[1].command).toBe(abs);
   });
 
   it('user entries in settings.local.json survive inject + remove; empty local file is deleted', () => {

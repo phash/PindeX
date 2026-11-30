@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `SessionStart` hook injects a compact project map (entry points, hubs, file communities; max 6000 characters) into the session context for indexed projects with at least 40 files. Installed by `pindex`/`pindex reinit` (upgrades existing entries without `--force`); `PINDEX_SESSION_MAP=false` disables it. Also available as `pindex hook session-start`.
+
 ## 1.9.1 — 2026-11-29
 
 - Claude Code plugin: the MCP server is started with `npx -y --allow-scripts=better-sqlite3 -p pindex pindex-server`. npm 11.x and later block install scripts by default, so `better-sqlite3` had no native binary and the plugin's server crashed on start.
