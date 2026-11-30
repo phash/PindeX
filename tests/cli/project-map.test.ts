@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/db/migrations.js';
-import { insertTestFile } from '../helpers/fixtures.js';
+import { insertTestFile, insertTestSymbol, insertTestRef } from '../helpers/fixtures.js';
 import { formatProjectMap, MAP_MAX_CHARS, runSessionStartHook } from '../../src/cli/project-map.js';
 import type { ProjectOverviewSnapshot } from '../../src/types.js';
 
@@ -67,17 +67,34 @@ describe('formatProjectMap', () => {
     expect(out).not.toContain('x'.repeat(80));
   });
 
-  it('caps total length', () => {
-    const communities = Array.from({ length: 8 }, (_, i) => ({
-      id: i,
-      label: `c${i}`,
-      size: 3,
-      topFiles: ['a', 'b', 'c'].map((c) => c.repeat(500)),
-    }));
-    const out = formatProjectMap(snap({ communities }));
+  it('sanitizes unicode line breaks and bidi controls', () => {
+    const out = formatProjectMap(
+      snap({ hubs: [{ symbol: 'a\u2028b\u2029c\u0085d\u202ee', file: 'a.ts', callerFiles: 1 }] }),
+    );
+    expect(/[\u2028\u2029\u0085\u202e]/.test(out)).toBe(false);
+    expect(out).toContain('a b c d e @ a.ts');
+  });
+
+  it('caps total length and marks the cut section', () => {
+    const long = (p: string, i: number) => `${p}${i}-`.padEnd(120, 'x');
+    const out = formatProjectMap(
+      snap({
+        entryPoints: Array.from({ length: 30 }, (_, i) => long('e', i)),
+        modules: Array.from({ length: 40 }, (_, i) => ({ dir: long('d', i), files: 1, symbols: 1 })),
+        hubs: Array.from({ length: 10 }, (_, i) => ({ symbol: long('s', i), file: long('f', i), callerFiles: 2 })),
+        communities: Array.from({ length: 8 }, (_, i) => ({
+          id: i,
+          label: long('c', i),
+          size: 3,
+          topFiles: [long('a', i), long('b', i), long('c', i)],
+        })),
+      }),
+    );
     expect(out.length).toBeLessThanOrEqual(MAP_MAX_CHARS);
+    expect(out).toContain('…');
     const lines = out.split('\n');
-    expect(lines[lines.length - 1].startsWith('Navigate with')).toBe(true);
+    expect(lines[lines.length - 1].startsWith('Navigate with mcp__pindex__get_file_summary')).toBe(true);
+    expect(lines[lines.length - 2].endsWith('…')).toBe(true);
   });
 });
 
@@ -88,7 +105,13 @@ describe('runSessionStartHook', () => {
     mkdirSync(join(root, '.pindex'), { recursive: true });
     const db = new Database(join(root, '.pindex', 'index.db'));
     runMigrations(db);
-    for (let i = 0; i < n; i++) insertTestFile(db, { path: `src/f${i}.ts` });
+    for (let i = 0; i < n - 4; i++) insertTestFile(db, { path: `src/f${i}.ts` });
+    const lib = insertTestFile(db, { path: 'src/lib/util.ts' });
+    insertTestSymbol(db, { fileId: lib, name: 'util', kind: 'function', startLine: 1, endLine: 2 });
+    for (let i = 0; i < 3; i++) {
+      const f = insertTestFile(db, { path: `src/app/c${i}.ts` });
+      insertTestRef(db, f, 'util', 5);
+    }
     db.close();
   }
   const run = (stdin: string, env: NodeJS.ProcessEnv = {}) => runSessionStartHook({ stdin, env });
@@ -106,6 +129,19 @@ describe('runSessionStartHook', () => {
     const out = JSON.parse(run(ev('startup')));
     expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
     expect(out.hookSpecificOutput.additionalContext.startsWith('[PindeX] Project map:')).toBe(true);
+    expect(out.hookSpecificOutput.additionalContext).toContain('Hubs (caller files):');
+  });
+
+  it('uses CLAUDE_PROJECT_DIR over stdin cwd', () => {
+    index(45);
+    const other = join(tmpdir(), `pindex-other-${Date.now()}`);
+    mkdirSync(other, { recursive: true });
+    try {
+      const out = run(ev('startup', other), { CLAUDE_PROJECT_DIR: root });
+      expect(out).not.toBe('');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 
   it('injects on clear and compact', () => {
@@ -131,6 +167,12 @@ describe('runSessionStartHook', () => {
   it('respects PINDEX_SESSION_MAP=false', () => {
     index(45);
     expect(run(ev('startup'), { PINDEX_SESSION_MAP: 'false' })).toBe('');
+  });
+
+  it('opt-out accepts 0 and OFF', () => {
+    index(45);
+    expect(run(ev('startup'), { PINDEX_SESSION_MAP: '0' })).toBe('');
+    expect(run(ev('startup'), { PINDEX_SESSION_MAP: 'OFF' })).toBe('');
   });
 
   it('no index -> empty and creates nothing', () => {

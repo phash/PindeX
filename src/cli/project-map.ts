@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import type { ProjectOverviewSnapshot } from '../types.js';
 import type { HookIO } from './hook.js';
 import { findProjectRoot, getProjectIndexPath } from './project-detector.js';
+import { sanitizeName, stripTrailingHighSurrogate } from '../util/sanitize.js';
 import { buildSnapshot } from '../tools/get_project_overview.js';
 
 export const MAP_MAX_CHARS = 6000;
@@ -21,9 +22,7 @@ const HINT =
 
 /** Replace control chars and cap length; all repo-derived strings must pass through here. */
 function clean(s: unknown): string {
-  return String(s ?? '')
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .slice(0, MAX_NAME);
+  return sanitizeName(String(s ?? ''), MAX_NAME);
 }
 
 function limited(items: string[], max: number): string {
@@ -64,7 +63,7 @@ export function formatProjectMap(s: ProjectOverviewSnapshot): string {
       lines.push(sec);
       used += sec.length + 1;
     } else {
-      lines.push(sec.slice(0, room - 1) + '…');
+      lines.push(stripTrailingHighSurrogate(sec.slice(0, room - 1)) + '…');
       used += room;
       break;
     }
@@ -82,11 +81,11 @@ const INJECT_SOURCES = new Set(['startup', 'clear', 'compact']);
 export function runSessionStartHook(io: HookIO): string {
   let db: Database.Database | null = null;
   try {
-    if (io.env.PINDEX_SESSION_MAP === 'false') return '';
+    if (/^(false|0|off|no)$/i.test(io.env.PINDEX_SESSION_MAP ?? '')) return '';
     const input = JSON.parse(io.stdin) as { source?: unknown; cwd?: unknown };
     const source = typeof input.source === 'string' ? input.source : 'startup';
     if (!INJECT_SOURCES.has(source)) return '';
-    const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+    const cwd = io.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === 'string' ? input.cwd : '') || process.cwd();
     const root = findProjectRoot(cwd);
     const dbPath = getProjectIndexPath(root);
     if (!existsSync(dbPath)) return '';

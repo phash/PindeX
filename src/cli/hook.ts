@@ -3,6 +3,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import Database from 'better-sqlite3';
 import { findProjectRoot, getProjectIndexPath, getPindexHome } from './project-detector.js';
 import { hashContent, isDocumentLanguage } from '../indexer/parser.js';
+import { stripUnsafe, sanitizeName } from '../util/sanitize.js';
 import { resolveWithinRoot, normalizeRelPath } from '../util/paths.js';
 
 export interface HookIO {
@@ -25,7 +26,7 @@ interface HookInput {
   tool_input?: { file_path?: unknown; offset?: unknown; limit?: unknown; command?: unknown; pattern?: unknown };
 }
 
-const strip = (n: string) => n.replace(/[\u0000-\u001f\u007f]/g, ' ');
+const strip = stripUnsafe;
 const cap = (text: string) => (text.length > MAX_CONTEXT ? text.slice(0, MAX_CONTEXT - 1) + '…' : text);
 
 /** Bash whole-file readers (one file operand → treated like a whole-file Read). */
@@ -141,7 +142,7 @@ function buildOutline(db: Database.Database, fileId: number, rel: string, conten
     .all(fileId) as { name: string; kind: string; start_line: number; end_line: number }[];
   if (rows.length === 0) return '';
   const lines = content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
-  const clean = (n: string) => strip(n).slice(0, MAX_NAME);
+  const clean = (n: string) => sanitizeName(n, MAX_NAME);
   const shown = rows.slice(0, MAX_SYMBOLS).map((s) => `${clean(s.name)}(${s.kind})@${s.start_line}-${s.end_line}`);
   if (rows.length > MAX_SYMBOLS) shown.push(`… +${rows.length - MAX_SYMBOLS} more`);
   return cap(`[PindeX] ${strip(rel)} (${lines} lines) symbols: ${shown.join(', ')}\n${HINT}`);
